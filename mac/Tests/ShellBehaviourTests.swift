@@ -211,8 +211,7 @@ enum ShellBehaviourTests {
 			precondition(!data.isEmpty && data.count <= limit)
 			let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
 			precondition((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-			for line in String(decoding: data, as: UTF8.self).split(separator: "
-") {
+			for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
 				let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
 				precondition(row?["kind"] as? String == "left_alone")
 				let encodedWord = row?["word"] as? [String: Any]
