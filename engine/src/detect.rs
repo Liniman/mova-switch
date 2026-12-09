@@ -316,6 +316,7 @@ impl Detector {
         current: LayoutId,
         stroke: KeyStroke,
         exceptions: &ExceptionSet,
+        at_word_end: bool,
     ) -> bool {
         let verdict = self.decide(prefix, current, DecisionContext::default(), exceptions);
         let alternate = current.alternate();
@@ -340,11 +341,15 @@ impl Detector {
         {
             return true;
         }
-        if self
-            .model
-            .language(letter_layout)
-            .has_word_prefix(&extended)
-        {
+        let letter_model = self.model.language(letter_layout);
+        let is_letter = if at_word_end {
+            letter_model
+                .score(&extended)
+                .is_some_and(|score| score.frequency.is_some())
+        } else {
+            letter_model.has_word_prefix(&extended)
+        };
+        if is_letter {
             return false;
         }
         if !is_active_punctuation {

@@ -115,6 +115,19 @@ pub enum SessionPhase {
 struct Word {
     strokes: Vec<KeyStroke>,
     layout: LayoutId,
+    trailing_mark: Option<char>,
+}
+
+impl Word {
+    fn chars(&self) -> usize {
+        self.strokes.len() + usize::from(self.trailing_mark.is_some())
+    }
+
+    fn render(&self, layout: LayoutId) -> String {
+        let mut text = layout.layout().render(&self.strokes);
+        text.extend(self.trailing_mark);
+        text
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,7 +138,7 @@ struct PendingWord {
 
 impl PendingWord {
     fn chars(&self) -> usize {
-        self.word.strokes.len() + self.separators.chars().count()
+        self.word.chars() + self.separators.chars().count()
     }
 }
 
@@ -298,6 +311,7 @@ impl Session {
                 State::Typing(Word {
                     strokes: vec![stroke],
                     layout: current_layout,
+                    trailing_mark: None,
                 })
             }
         };
@@ -311,7 +325,7 @@ impl Session {
         sentence_aware: bool,
         retroactive: bool,
     ) -> Option<Action> {
-        let continues = separator.carried();
+        let mut continues = separator.carried();
         let prior = if sentence_aware && retroactive {
             self.sentence_layout
         } else {
@@ -323,7 +337,7 @@ impl Session {
         if !retroactive {
             self.run.clear();
         }
-        let word = match mem::replace(&mut self.state, State::Idle) {
+        let mut word = match mem::replace(&mut self.state, State::Idle) {
             State::Typing(word) if word.layout == current_layout => word,
             state => {
                 if let Some(mark) = continues.filter(|_| sentence_aware && retroactive) {
@@ -341,7 +355,29 @@ impl Session {
             }
         };
 
-        if word.strokes.len() <= MAX_WORD_STROKES {
+        if sentence_aware {
+            // A comma can be a letter at an earlier key position. Once the next
+            // separator arrives, test the complete spelling before deciding.
+            if let Some(mark) = self.trailing_separator(&word) {
+                word.strokes.pop();
+                word.trailing_mark = Some(mark);
+                if ".!?".contains(mark) {
+                    self.sentence_layout = None;
+                    continues = None;
+                }
+            }
+        }
+        if word.trailing_mark.is_some()
+            && !self.exceptions.is_empty()
+            && self
+                .exceptions
+                .contains(word.layout, &word.render(word.layout))
+        {
+            self.run.clear();
+            self.state = State::Finished(word);
+            return None;
+        }
+        if word.chars() <= MAX_WORD_STROKES {
             let verdict = self.detector.decide_with_prior(
                 &word.strokes,
                 word.layout,
@@ -388,7 +424,7 @@ impl Session {
             match verdict {
                 Verdict::Switch { to, confidence } => {
                     if sentence_aware {
-                        self.trim_run(MAX_RETRO_WORDS - 1, MAX_RETRO_CHARS - word.strokes.len());
+                        self.trim_run(MAX_RETRO_WORDS - 1, MAX_RETRO_CHARS - word.chars());
                         if continues.is_some() {
                             self.sentence_layout = Some(to);
                         }
@@ -435,7 +471,29 @@ impl Session {
                 layout,
                 stroke,
                 &self.exceptions,
+                false,
             )
+    }
+
+    fn trailing_separator(&self, word: &Word) -> Option<char> {
+        let (&stroke, prefix) = word.strokes.split_last()?;
+        let current = word.layout;
+        let mark = current.layout().render_key(stroke);
+        (!prefix.is_empty()
+            && ".!?,;:".contains(mark)
+            && current
+                .alternate()
+                .layout()
+                .render_key(stroke)
+                .is_alphabetic()
+            && self.detector.punctuation_is_separator(
+                prefix,
+                current,
+                stroke,
+                &self.exceptions,
+                true,
+            ))
+        .then_some(mark)
     }
 
     fn may_ride(&self, word: &Word) -> bool {
@@ -539,17 +597,16 @@ impl Session {
 
 /// Renders each carried word in the selected layout and copies its literal separators.
 fn render_run(riders: &[PendingWord], word: &Word, layout: LayoutId) -> (String, usize) {
-    let layout = layout.layout();
     let mut text = String::new();
     for rider in riders {
-        text.push_str(&layout.render(&rider.word.strokes));
+        text.push_str(&rider.word.render(layout));
         text.push_str(&rider.separators);
     }
     let word_start = text.len();
-    text.push_str(&layout.render(&word.strokes));
+    text.push_str(&word.render(layout));
     (text, word_start)
 }
 
 fn run_keystrokes(riders: &[PendingWord], word: &Word) -> usize {
-    riders.iter().map(PendingWord::chars).sum::<usize>() + word.strokes.len()
+    riders.iter().map(PendingWord::chars).sum::<usize>() + word.chars()
 }
