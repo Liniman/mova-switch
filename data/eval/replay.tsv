@@ -1,0 +1,64 @@
+# group	initial	words (ukrainian-pc and us start in that layout; both replays from both)
+# Words use the script of the intended layout. Prefix a protected token with code:, url:, or path:.
+uk-chat	both	так вже йду
+uk-chat	both	ні сьогодні пас
+uk-chat	both	ні
+uk-chat	both	що там сталося
+uk-chat	both	як тобі ідея
+uk-chat	both	де зустрінемось
+uk-chat	both	це ще актуально
+uk-chat	both	до завтра тоді
+uk-chat	both	на місці
+uk-chat	both	ви вже тут
+uk-chat	both	чи встигнеш сьогодні
+uk-chat	both	ти ще їдеш
+uk-chat	both	ще п'ять хвилин
+uk-chat	both	ну гаразд
+uk-chat	both	хто йде з нами
+uk-chat	both	буде дощ
+uk-chat	both	яка ціна
+uk-chat	both	дуже дякую
+uk-chat	both	ось і все
+uk-chat	both	про що мова
+uk-chat	both	під яким номером
+en-chat	both	ok see you soon
+en-chat	both	ok
+en-chat	both	yes that works
+en-chat	both	yes
+en-chat	both	the link expired
+en-chat	both	he just left
+en-chat	both	hi got a minute
+en-chat	both	my train is late
+en-chat	both	do let me know
+en-chat	both	so what happened
+en-chat	both	up for coffee
+en-chat	both	oh hey
+en-chat	both	hey can you call
+en-chat	both	why did it fail
+en-chat	both	help me out
+en-chat	both	sure I can
+en-chat	both	nice work
+en-chat	both	meet me outside
+mixed	us	quick question що робимо at noon
+mixed	ukrainian-pc	я на місці ok see you inside
+mixed	ukrainian-pc	я згоден the rest can wait
+mixed	us	she said ні and left
+mixed	us	ok так і зроблю
+mixed	ukrainian-pc	привіт yes I got it
+mixed	us	fine це підходить thanks
+mixed	ukrainian-pc	ще хвилину then we go
+mixed	us	is that Петро чи Олена
+mixed	ukrainian-pc	це Марта from the support team
+mixed	us	send it to code:getUserId а потім на code:main
+mixed	ukrainian-pc	ось посилання url:https://example.org після зустрічі
+names	us	Maya Noah Max Sasha Alex
+names	ukrainian-pc	Ірина Олег Оля Ігор Лев
+ambiguity	us	hi if oh as no see
+ambiguity	ukrainian-pc	ні по ру щр фі тщ іуу
+ambiguity	us	yt ns vb ru hi top pryvit dyakuyu
+protected	us	code:toString code:getUserId code:snake_case url:https://example.org path:src/main.rs
+protected	ukrainian-pc	приїхав code:функція code:мій_код щойно
+# Synthetic regressions from the first Jev report.
+feedback-name	us	Keith
+feedback-code	us	code:getUserID
+feedback-url	us	url:https://example.org/docs

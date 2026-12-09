@@ -77,6 +77,11 @@ protocol DecisionCore: AnyObject {
 	var name: String { get }
 	func handle(_ input: DecisionInput) -> DecisionOutcome
 	func clearExceptions()
+	func diagnostics(for layout: SupportedLayout) -> DecisionDiagnostics?
+}
+
+extension DecisionCore {
+	func diagnostics(for layout: SupportedLayout) -> DecisionDiagnostics? { nil }
 }
 
 protocol LayoutTranslating: AnyObject {

@@ -21,7 +21,7 @@ A result with kind `MOVA_ACTION_REWRITE` asks the shell to switch the input sour
 
 `span` says what the deletion covers. `MOVA_SPAN_CURRENT_WORD` means the word is the last text in the document. `MOVA_SPAN_WORD_AND_BOUNDARY` means the boundary key the user typed sits after the word. The shell deletes one more character for it and sends that key again after the replay. For a rewrite returned by `mova_engine_boundary`, the shell has held the boundary key back, so it deletes only the word and sends the boundary once.
 
-`insert_utf8` stays valid until the next call on the same handle. `MOVA_ACTION_ERROR` means a null handle or an invalid enum value.
+`insert_utf8` stays valid until the next mutating call on the same handle. `MOVA_ACTION_ERROR` means a null handle or an invalid enum value.
 
 ## Short-word runs
 
@@ -31,6 +31,8 @@ When a later word converts automatically, the rewrite also covers the undecided 
 
 ## Learning
 
-The first undo of an automatic conversion only reverts it. The second undo of the same word in the same session sets `learned_exception`. The shell should then persist the bytes of `insert_utf8` from `word_offset` on, with layout `switch_to`, and load them on the next launch with `mova_engine_add_exception`. Carried short words are never learned. First strikes stay in memory, because the shell stores no typed text other than the exception list. Undoing a manual conversion never teaches an exception.
+The first undo of an automatic conversion only reverts it. The second undo of the same word in the same session sets `learned_exception`. The shell should then persist the bytes of `insert_utf8` from `word_offset` on, with layout `switch_to`, and load them on the next launch with `mova_engine_add_exception`. Carried short words are never learned. First strikes stay in memory. Undoing a manual conversion never teaches an exception.
+
+For opt-in diagnostics, call `mova_engine_inspect_word` before the boundary or a manual conversion. The read-only result gives the predicted boundary verdict, score for each layout, dictionary frequencies, and a rare-bigram flag. The function returns no strings and does not change undo state. `MOVA_DECISION_UNAVAILABLE` covers missing, edited, or oversized words.
 
 Call `mova_engine_free` once for each handle returned by `mova_engine_new`.

@@ -8,6 +8,7 @@ final class PreferenceStore: ExceptionStoring {
 		static let appModes = "appModes"
 		static let exceptions = "layoutExceptions"
 		static let core = "decisionCore"
+		static let learningLogEnabled = "learningLogEnabled"
 	}
 
 	/// Terminals, remote sessions and password managers default to manual conversion only.
@@ -33,6 +34,11 @@ final class PreferenceStore: ExceptionStoring {
 	var soundEnabled: Bool {
 		get { defaults.object(forKey: Key.soundEnabled) as? Bool ?? true }
 		set { defaults.set(newValue, forKey: Key.soundEnabled) }
+	}
+
+	var learningLogEnabled: Bool {
+		get { defaults.bool(forKey: Key.learningLogEnabled) }
+		set { defaults.set(newValue, forKey: Key.learningLogEnabled) }
 	}
 
 	/// `builtin` selects the Swift fallback core. Anything else selects the Rust engine.

@@ -48,6 +48,31 @@ final class RustDecisionCore: DecisionCore {
 		exceptionStore.removeAllExceptions()
 	}
 
+	func diagnostics(for layout: SupportedLayout) -> DecisionDiagnostics? {
+		let info = mova_engine_inspect_word(engine, Self.code(layout), UInt8(MOVA_TOKEN_PLAIN))
+		let verdict: String
+		switch Int(info.verdict) {
+		case Int(MOVA_DECISION_SWITCH): verdict = "switch"
+		case Int(MOVA_DECISION_PROTECTED): verdict = "protected"
+		case Int(MOVA_DECISION_KNOWN_CURRENT): verdict = "known_current"
+		case Int(MOVA_DECISION_SHORT_AMBIGUOUS): verdict = "short_ambiguous"
+		case Int(MOVA_DECISION_INSUFFICIENT_EVIDENCE): verdict = "insufficient_evidence"
+		default: return nil
+		}
+		return DecisionDiagnostics(
+			verdict: verdict, confidence: info.confidence, coreLength: info.core_length,
+			current: Self.score(info.current), target: Self.score(info.target)
+		)
+	}
+
+	private static func score(_ score: MovaWordScore) -> DecisionDiagnostics.Score? {
+		guard score.available != 0 else { return nil }
+		return DecisionDiagnostics.Score(
+			ngram: score.ngram, total: score.total, frequency: score.frequency,
+			rarePair: score.rare_pair != 0
+		)
+	}
+
 	private func decode(_ action: MovaAction) -> DecisionOutcome {
 		guard action.kind == UInt8(MOVA_ACTION_REWRITE),
 			  let layout = Self.layout(action.switch_to),

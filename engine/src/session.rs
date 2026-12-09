@@ -200,6 +200,21 @@ impl Session {
         &mut self.exceptions
     }
 
+    pub(crate) fn inspect_word(
+        &self,
+        layout: LayoutId,
+        context: DecisionContext,
+    ) -> Option<crate::detect::DecisionInfo> {
+        let word = match &self.state {
+            State::Typing(word) | State::Finished(word) => word,
+            _ => return None,
+        };
+        (word.layout == layout && word.strokes.len() <= MAX_WORD_STROKES).then(|| {
+            self.detector
+                .inspect(&word.strokes, layout, context, &self.exceptions)
+        })
+    }
+
     fn on_key(&mut self, stroke: KeyStroke, current_layout: LayoutId) {
         if self
             .run

@@ -1,7 +1,8 @@
 use std::{ptr, slice, str};
 
 use crate::{
-    Action, DecisionContext, KeyStroke, LayoutId, PhysicalKey, Session, SessionEvent, TokenClass,
+    model::WordScore, Action, DecisionContext, KeepReason, KeyStroke, LayoutId, PhysicalKey,
+    Session, SessionEvent, TokenClass, Verdict,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +52,38 @@ impl MovaAction {
             ..Self::none()
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct MovaWordScore {
+    pub available: u8,
+    pub rare_pair: u8,
+    pub frequency: u32,
+    pub ngram: f32,
+    pub total: f32,
+}
+
+impl From<Option<WordScore>> for MovaWordScore {
+    fn from(score: Option<WordScore>) -> Self {
+        score.map_or_else(Self::default, |score| Self {
+            available: 1,
+            rare_pair: u8::from(score.rare_pair),
+            frequency: score.frequency.unwrap_or_default(),
+            ngram: score.ngram,
+            total: score.total(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct MovaDecisionInfo {
+    pub verdict: u8,
+    pub confidence: f32,
+    pub core_length: usize,
+    pub current: MovaWordScore,
+    pub target: MovaWordScore,
 }
 
 pub struct MovaEngine {
@@ -185,6 +218,51 @@ pub unsafe extern "C" fn mova_engine_boundary(
                 is_space: is_space != 0,
             })
         })
+    }
+}
+
+/// Score the buffered current or finished word without mutating the session.
+/// A zero verdict means that there is no inspectable word.
+///
+/// # Safety
+/// A non-null engine must be a live handle with no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn mova_engine_inspect_word(
+    engine: *const MovaEngine,
+    layout: u8,
+    token_class: u8,
+) -> MovaDecisionInfo {
+    let (Some(engine), Some(layout), Some(token_class)) = (
+        unsafe { engine.as_ref() },
+        layout_from_u8(layout),
+        token_class_from_u8(token_class),
+    ) else {
+        return MovaDecisionInfo::default();
+    };
+    let Some(info) = engine.session.inspect_word(
+        layout,
+        DecisionContext {
+            token_class,
+            ..DecisionContext::default()
+        },
+    ) else {
+        return MovaDecisionInfo::default();
+    };
+    let verdict = match info.verdict {
+        Verdict::Switch { .. } => 1,
+        Verdict::Keep { reason, .. } => match reason {
+            KeepReason::Protected => 2,
+            KeepReason::KnownCurrent => 3,
+            KeepReason::ShortAmbiguous => 4,
+            KeepReason::InsufficientEvidence => 5,
+        },
+    };
+    MovaDecisionInfo {
+        verdict,
+        confidence: info.verdict.confidence().get(),
+        core_length: info.core_length,
+        current: info.current_score.into(),
+        target: info.target_score.into(),
     }
 }
 

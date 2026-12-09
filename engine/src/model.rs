@@ -2,6 +2,8 @@ use std::sync::OnceLock;
 
 use crate::LayoutId;
 
+// Natural log probability of -6.5 in the serialized model's 1/256 units.
+const RARE_BIGRAM_LOG_PROBABILITY: i16 = -1664;
 const EMBEDDED_MODEL: &str = include_str!("../../data/model-shipped.tsv");
 
 #[derive(Debug)]
@@ -129,6 +131,9 @@ impl LanguageModel {
             .windows(2)
             .map(|pair| i32::from(self.bigrams[pair[0] * symbols + pair[1]]))
             .sum();
+        let rare_pair = sequence[2..sequence.len() - 2]
+            .windows(2)
+            .any(|pair| self.bigrams[pair[0] * symbols + pair[1]] <= RARE_BIGRAM_LOG_PROBABILITY);
         let trigram_sum: i32 = sequence
             .windows(3)
             .map(|triple| {
@@ -146,6 +151,7 @@ impl LanguageModel {
         Some(WordScore {
             ngram: bigram_average * 0.35 + trigram_average * 0.65,
             frequency,
+            rare_pair,
         })
     }
 }
@@ -154,6 +160,7 @@ impl LanguageModel {
 pub(crate) struct WordScore {
     pub(crate) ngram: f32,
     pub(crate) frequency: Option<u32>,
+    pub(crate) rare_pair: bool,
 }
 
 impl WordScore {

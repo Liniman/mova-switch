@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use crate::{model::ModelSet, KeyStroke, LayoutId};
+use crate::{
+    model::{ModelSet, WordScore},
+    KeyStroke, LayoutId,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Confidence(f32);
@@ -51,6 +54,14 @@ pub enum Verdict {
         to: LayoutId,
         confidence: Confidence,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DecisionInfo {
+    pub(crate) verdict: Verdict,
+    pub(crate) core_length: usize,
+    pub(crate) current_score: Option<WordScore>,
+    pub(crate) target_score: Option<WordScore>,
 }
 
 /// Why a token stayed in its current layout. Only `ShortAmbiguous` may join an undecided
@@ -172,7 +183,11 @@ impl Detector {
 
         let target_layout = current_layout.alternate();
         let core = trim_trailing_punctuation(strokes, target_layout);
-        let current_core = current_layout.layout().render(core);
+        let end = current_text
+            .char_indices()
+            .nth(core.len())
+            .map_or(current_text.len(), |(index, _)| index);
+        let current_core = &current_text[..end];
         if core.len() < SHORT_WORD_MIN {
             let letter = current_core.to_lowercase();
             let reason = if one_letter_words(current_layout).contains(&letter.as_str()) {
@@ -182,23 +197,22 @@ impl Detector {
             };
             return keep(Confidence::CERTAIN, reason);
         }
-        if self.is_known_word(current_layout, &current_core) {
+        let current_score = self.model.language(current_layout).score(current_core);
+        if core.len() < MODEL_WORD_MIN {
+            let target_core = target_layout.layout().render(core).to_lowercase();
+            return self.decide_short(
+                current_layout,
+                context,
+                current_core,
+                &target_core,
+                current_score,
+            );
+        }
+        if current_score.is_some_and(|score| score.frequency.is_some()) {
             return keep(Confidence::CERTAIN, KeepReason::KnownCurrent);
         }
 
-        let target_core = target_layout.layout().render(core).to_lowercase();
-        if core.len() < MODEL_WORD_MIN {
-            return if short_words(target_layout).contains(&target_core.as_str()) {
-                Verdict::Switch {
-                    to: target_layout,
-                    confidence: Confidence::new(0.6),
-                }
-            } else {
-                keep(Confidence::CERTAIN, KeepReason::ShortAmbiguous)
-            };
-        }
-
-        let current_score = self.model.language(current_layout).score(&current_core);
+        let target_core = target_layout.layout().render(core);
         let Some(target_score) = self.model.language(target_layout).score(&target_core) else {
             return keep(Confidence::CERTAIN, KeepReason::InsufficientEvidence);
         };
@@ -224,13 +238,84 @@ impl Detector {
         }
     }
 
-    fn is_known_word(&self, layout: LayoutId, text: &str) -> bool {
-        !text.is_empty()
-            && self
-                .model
-                .language(layout)
-                .score(text)
-                .is_some_and(|score| score.frequency.is_some())
+    /// Compute diagnostics on demand. The live decision path and this inspection use
+    /// the same word normalization, model and exception set.
+    pub(crate) fn inspect(
+        &self,
+        strokes: &[KeyStroke],
+        current: LayoutId,
+        context: DecisionContext,
+        exceptions: &ExceptionSet,
+    ) -> DecisionInfo {
+        let target = current.alternate();
+        let core = trim_trailing_punctuation(strokes, target);
+        let score = |layout: LayoutId| {
+            (!core.is_empty())
+                .then(|| {
+                    self.model
+                        .language(layout)
+                        .score(&layout.layout().render(core))
+                })
+                .flatten()
+        };
+        DecisionInfo {
+            verdict: self.decide(strokes, current, context, exceptions),
+            core_length: core.len(),
+            current_score: score(current),
+            target_score: score(target),
+        }
+    }
+
+    fn decide_short(
+        &self,
+        current: LayoutId,
+        context: DecisionContext,
+        written: &str,
+        decoded: &str,
+        written_score: Option<WordScore>,
+    ) -> Verdict {
+        let target = current.alternate();
+        let lowercase = written.to_lowercase();
+        let common_here = rider_targets(current).contains(&lowercase.as_str());
+        let listed_target = short_words(target).contains(&decoded);
+        let dictionary_word = written_score.is_some_and(|score| score.frequency.is_some());
+        // Some rare subtitle entries are initials rather than ordinary words. Allow only
+        // a listed Ukrainian target to displace one, with strong n-gram evidence and no
+        // capitalization in the input (for example lowercase `oj` for `що`).
+        let weak_entry = target == LayoutId::UkrainianPc
+            && listed_target
+            && written.chars().all(char::is_lowercase)
+            && written_score.is_some_and(|score| {
+                score.rare_pair
+                    && score
+                        .frequency
+                        .is_some_and(|frequency| frequency <= RARE_SHORT_ENTRY_MAX_FREQUENCY)
+            });
+        if common_here || (dictionary_word && !weak_entry) {
+            return keep(Confidence::CERTAIN, KeepReason::KnownCurrent);
+        }
+        if context.moment != DecisionMoment::Boundary {
+            return keep(Confidence::CERTAIN, KeepReason::ShortAmbiguous);
+        }
+        let model_supports_switch = target == LayoutId::UkrainianPc
+            && rider_targets(target).contains(&decoded)
+            && !SHORT_ENGLISH_ABBREVIATIONS.contains(&lowercase.as_str())
+            && written_score.is_some_and(|written| {
+                self.model
+                    .language(target)
+                    .score(decoded)
+                    .is_some_and(|decoded| {
+                        decoded.ngram >= SHORT_TARGET_MIN_NGRAM
+                            && decoded.ngram - written.ngram >= SHORT_NGRAM_MARGIN
+                    })
+            });
+        if (listed_target && !dictionary_word) || model_supports_switch {
+            return Verdict::Switch {
+                to: target,
+                confidence: Confidence::new(0.6),
+            };
+        }
+        keep(Confidence::CERTAIN, KeepReason::ShortAmbiguous)
     }
 
     /// Whether a word kept as `ShortAmbiguous` may be rewritten together with a confident
@@ -266,6 +351,9 @@ impl Detector {
 
 const SHORT_WORD_MIN: usize = 2;
 const MODEL_WORD_MIN: usize = 4;
+const RARE_SHORT_ENTRY_MAX_FREQUENCY: u32 = 500;
+const SHORT_TARGET_MIN_NGRAM: f32 = -2.7;
+const SHORT_NGRAM_MARGIN: f32 = 1.1;
 
 /// One-letter words. A single letter outside this list is no word of its layout. The
 /// dictionary cannot answer this: its subtitle frequency lists hold almost every letter.
@@ -298,7 +386,7 @@ const RIDER_UKRAINIAN: &[&str] = &[
     "був", "вам", "вас", "ваш", "вже", "від", "він", "все", "всі", "два", "дві", "для", "дім",
     "ким", "мій", "моє", "моя", "нам", "нас", "наш", "над", "них", "ним", "ніж", "ось", "під",
     "при", "про", "раз", "рік", "сам", "так", "там", "теж", "тим", "той", "три", "тут", "хай",
-    "хоч", "хто", "цей", "час", "чим", "щоб",
+    "хоч", "хто", "цей", "час", "чим", "щоб", "яка",
 ];
 
 fn rider_targets(layout: LayoutId) -> &'static [&'static str] {
@@ -321,6 +409,10 @@ const SHORT_ENGLISH: &[&str] = &[
     "our", "out", "one", "two", "now", "new", "who", "did", "let", "use", "way", "day", "too",
     "any", "off", "yet", "got", "see", "she",
 ];
+
+// These lowercase initials are also plausible as two-letter Ukrainian words.
+// Keep them ambiguous; a following confident decision can still carry them.
+const SHORT_ENGLISH_ABBREVIATIONS: &[&str] = &["nf", "vb", "wt", "ys", "yt"];
 
 fn short_words(layout: LayoutId) -> &'static [&'static str] {
     match layout {
