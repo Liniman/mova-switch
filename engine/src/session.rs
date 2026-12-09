@@ -8,7 +8,9 @@ const MAX_WORD_STROKES: usize = 32;
 /// The most short words one conversion carries along. Runs of one to three short words
 /// before a long word (`i am`, `а потім`, `and i can`) cover nearly every phrase in the
 /// phrase corpora; a longer run keeps only its last three words.
-const MAX_RUN_WORDS: usize = 3;
+const LEGACY_RUN_WORDS: usize = 3;
+const MAX_RETRO_WORDS: usize = 5;
+const MAX_RETRO_CHARS: usize = 40;
 const STRIKES_TO_LEARN: u8 = 2;
 
 /// Which short words a confident conversion may carry along with it.
@@ -54,6 +56,24 @@ pub enum Action {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Separator {
+    Space,
+    Punctuation(char),
+    SentenceEnd,
+    Other,
+}
+
+impl Separator {
+    fn carried(self) -> Option<char> {
+        match self {
+            Self::Space => Some(' '),
+            Self::Punctuation(mark) => Some(mark),
+            Self::SentenceEnd | Self::Other => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionEvent {
     Key {
         stroke: KeyStroke,
@@ -66,6 +86,14 @@ pub enum SessionEvent {
         context: DecisionContext,
         /// The boundary key is a plain Space. Only a Space joins short words into a run.
         is_space: bool,
+    },
+    /// A boundary with sentence context. Only carry text when the shell can validate
+    /// the contiguous span and caret in the focused field.
+    Separator {
+        current_layout: LayoutId,
+        context: DecisionContext,
+        separator: Separator,
+        retroactive: bool,
     },
     /// The user asked for the last automatic conversion to be reverted.
     Undo,
@@ -90,8 +118,20 @@ struct Word {
 }
 
 #[derive(Clone, Debug)]
+struct PendingWord {
+    word: Word,
+    separators: String,
+}
+
+impl PendingWord {
+    fn chars(&self) -> usize {
+        self.word.strokes.len() + self.separators.chars().count()
+    }
+}
+
+#[derive(Clone, Debug)]
 struct LastRewrite {
-    riders: Vec<Word>,
+    riders: Vec<PendingWord>,
     word: Word,
     span: Span,
     automatic: bool,
@@ -114,9 +154,9 @@ pub struct Session {
     exceptions: ExceptionSet,
     strikes: BTreeMap<(LayoutId, String), u8>,
     state: State,
-    /// Short words that ended at a Space right before the current word, typed under one
-    /// layout with nothing in between that could have moved the caret. Never persisted.
-    run: Vec<Word>,
+    /// The contiguous ambiguous suffix in the layout in which it was typed.
+    run: Vec<PendingWord>,
+    sentence_layout: Option<LayoutId>,
     rider_policy: RiderPolicy,
 }
 
@@ -138,6 +178,7 @@ impl Session {
             strikes: BTreeMap::new(),
             state: State::Idle,
             run: Vec::new(),
+            sentence_layout: None,
             rider_policy: RiderPolicy::default(),
         }
     }
@@ -158,6 +199,7 @@ impl Session {
             }
             SessionEvent::Edit => {
                 self.run.clear();
+                self.sentence_layout = None;
                 self.state = State::Blocked;
                 None
             }
@@ -165,11 +207,28 @@ impl Session {
                 current_layout,
                 context,
                 is_space,
-            } => self.on_boundary(current_layout, context, is_space),
+            } => self.on_boundary(
+                current_layout,
+                context,
+                if is_space {
+                    Separator::Space
+                } else {
+                    Separator::Other
+                },
+                false,
+                true,
+            ),
+            SessionEvent::Separator {
+                current_layout,
+                context,
+                separator,
+                retroactive,
+            } => self.on_boundary(current_layout, context, separator, true, retroactive),
             SessionEvent::Undo => self.on_undo(),
             SessionEvent::Convert => self.on_convert(),
             SessionEvent::Reset => {
                 self.run.clear();
+                self.sentence_layout = None;
                 self.state = State::Idle;
                 None
             }
@@ -210,8 +269,13 @@ impl Session {
             _ => return None,
         };
         (word.layout == layout && word.strokes.len() <= MAX_WORD_STROKES).then(|| {
-            self.detector
-                .inspect(&word.strokes, layout, context, &self.exceptions)
+            self.detector.inspect(
+                &word.strokes,
+                layout,
+                context,
+                &self.exceptions,
+                self.sentence_layout,
+            )
         })
     }
 
@@ -219,7 +283,7 @@ impl Session {
         if self
             .run
             .first()
-            .is_some_and(|word| word.layout != current_layout)
+            .is_some_and(|entry| entry.word.layout != current_layout)
         {
             self.run.clear();
         }
@@ -243,21 +307,92 @@ impl Session {
         &mut self,
         current_layout: LayoutId,
         context: DecisionContext,
-        is_space: bool,
+        separator: Separator,
+        sentence_aware: bool,
+        retroactive: bool,
     ) -> Option<Action> {
+        let continues = separator.carried();
+        let prior = if sentence_aware && retroactive {
+            self.sentence_layout
+        } else {
+            None
+        };
+        if sentence_aware && (!retroactive || continues.is_none()) {
+            self.sentence_layout = None;
+        }
+        if !retroactive {
+            self.run.clear();
+        }
         let word = match mem::replace(&mut self.state, State::Idle) {
             State::Typing(word) if word.layout == current_layout => word,
-            _ => {
+            state => {
+                if let Some(mark) = continues.filter(|_| sentence_aware && retroactive) {
+                    if let State::Finished(word) = state {
+                        self.state = State::Finished(word);
+                        if let Some(last) = self.run.last_mut() {
+                            last.separators.push(mark);
+                            self.trim_run(MAX_RETRO_WORDS - 1, MAX_RETRO_CHARS);
+                        }
+                        return None;
+                    }
+                }
                 self.run.clear();
                 return None;
             }
         };
+
         if word.strokes.len() <= MAX_WORD_STROKES {
-            match self
-                .detector
-                .decide(&word.strokes, word.layout, context, &self.exceptions)
-            {
+            let verdict = self.detector.decide_with_prior(
+                &word.strokes,
+                word.layout,
+                context,
+                &self.exceptions,
+                prior,
+            );
+            if retroactive && prior != Some(current_layout) {
+                if let Some(mark) = continues {
+                    let pending = matches!(
+                        verdict,
+                        Verdict::Keep {
+                            reason: KeepReason::ShortAmbiguous,
+                            ..
+                        }
+                    ) && self.may_ride(&word);
+                    let extends = sentence_aware
+                        && !self.run.is_empty()
+                        && self.rider_policy == RiderPolicy::TargetWords
+                        && matches!(
+                            verdict,
+                            Verdict::Keep {
+                                reason: KeepReason::KnownCurrent,
+                                ..
+                            }
+                        )
+                        && self.detector.may_extend_pending(&word.strokes, word.layout);
+                    if pending || extends {
+                        self.run.push(PendingWord {
+                            word: word.clone(),
+                            separators: mark.to_string(),
+                        });
+                        let max_words = if sentence_aware {
+                            MAX_RETRO_WORDS - 1
+                        } else {
+                            LEGACY_RUN_WORDS
+                        };
+                        self.trim_run(max_words, MAX_RETRO_CHARS);
+                        self.state = State::Finished(word);
+                        return None;
+                    }
+                }
+            }
+            match verdict {
                 Verdict::Switch { to, confidence } => {
+                    if sentence_aware {
+                        self.trim_run(MAX_RETRO_WORDS - 1, MAX_RETRO_CHARS - word.strokes.len());
+                        if continues.is_some() {
+                            self.sentence_layout = Some(to);
+                        }
+                    }
                     let riders = mem::take(&mut self.run);
                     return Some(self.rewrite(
                         riders,
@@ -269,15 +404,10 @@ impl Session {
                     ));
                 }
                 Verdict::Keep {
-                    reason: KeepReason::ShortAmbiguous,
+                    reason: KeepReason::KnownCurrent,
                     ..
-                } if is_space && self.may_ride(&word) => {
-                    if self.run.len() == MAX_RUN_WORDS {
-                        self.run.remove(0);
-                    }
-                    self.run.push(word.clone());
-                    self.state = State::Finished(word);
-                    return None;
+                } if sentence_aware && continues.is_some() && word.strokes.len() >= 4 => {
+                    self.sentence_layout = Some(current_layout);
                 }
                 Verdict::Keep { .. } => {}
             }
@@ -285,6 +415,27 @@ impl Session {
         self.run.clear();
         self.state = State::Finished(word);
         None
+    }
+
+    fn trim_run(&mut self, max_words: usize, max_chars: usize) {
+        while self.run.len() > max_words
+            || self.run.iter().map(PendingWord::chars).sum::<usize>() > max_chars
+        {
+            self.run.remove(0);
+        }
+    }
+
+    pub(crate) fn punctuation_is_separator(&self, layout: LayoutId, stroke: KeyStroke) -> bool {
+        let State::Typing(word) = &self.state else {
+            return false;
+        };
+        word.layout == layout
+            && self.detector.punctuation_is_separator(
+                &word.strokes,
+                layout,
+                stroke,
+                &self.exceptions,
+            )
     }
 
     fn may_ride(&self, word: &Word) -> bool {
@@ -307,13 +458,14 @@ impl Session {
             }
         };
         self.run.clear();
+        self.sentence_layout = None;
         let to = word.layout.alternate();
         Some(self.rewrite(Vec::new(), word, to, span, false, Confidence::CERTAIN))
     }
 
     fn rewrite(
         &mut self,
-        riders: Vec<Word>,
+        riders: Vec<PendingWord>,
         word: Word,
         to: LayoutId,
         span: Span,
@@ -350,6 +502,7 @@ impl Session {
                 return None;
             }
         };
+        self.sentence_layout = None;
         let original_layout = rewrite.word.layout;
         let (original_text, word_start) =
             render_run(&rewrite.riders, &rewrite.word, original_layout);
@@ -384,24 +537,19 @@ impl Session {
     }
 }
 
-/// Renders carried words, each followed by its Space, then the word, under `layout`.
-/// Returns the text and the byte offset where the word starts.
-fn render_run(riders: &[Word], word: &Word, layout: LayoutId) -> (String, usize) {
+/// Renders each carried word in the selected layout and copies its literal separators.
+fn render_run(riders: &[PendingWord], word: &Word, layout: LayoutId) -> (String, usize) {
     let layout = layout.layout();
     let mut text = String::new();
     for rider in riders {
-        text.push_str(&layout.render(&rider.strokes));
-        text.push(' ');
+        text.push_str(&layout.render(&rider.word.strokes));
+        text.push_str(&rider.separators);
     }
     let word_start = text.len();
     text.push_str(&layout.render(&word.strokes));
     (text, word_start)
 }
 
-fn run_keystrokes(riders: &[Word], word: &Word) -> usize {
-    riders
-        .iter()
-        .map(|rider| rider.strokes.len() + 1)
-        .sum::<usize>()
-        + word.strokes.len()
+fn run_keystrokes(riders: &[PendingWord], word: &Word) -> usize {
+    riders.iter().map(PendingWord::chars).sum::<usize>() + word.strokes.len()
 }

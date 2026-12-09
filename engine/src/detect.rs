@@ -174,6 +174,17 @@ impl Detector {
         context: DecisionContext,
         exceptions: &ExceptionSet,
     ) -> Verdict {
+        self.decide_with_prior(strokes, current_layout, context, exceptions, None)
+    }
+
+    pub(crate) fn decide_with_prior(
+        &self,
+        strokes: &[KeyStroke],
+        current_layout: LayoutId,
+        context: DecisionContext,
+        exceptions: &ExceptionSet,
+        prior: Option<LayoutId>,
+    ) -> Verdict {
         let current_text = current_layout.layout().render(strokes);
         if exceptions.contains(current_layout, &current_text)
             || !is_plain_word(&current_text, context)
@@ -200,13 +211,38 @@ impl Detector {
         let current_score = self.model.language(current_layout).score(current_core);
         if core.len() < MODEL_WORD_MIN {
             let target_core = target_layout.layout().render(core).to_lowercase();
-            return self.decide_short(
+            let verdict = self.decide_short(
                 current_layout,
                 context,
                 current_core,
                 &target_core,
                 current_score,
             );
+            if prior == Some(target_layout)
+                && context.moment == DecisionMoment::Boundary
+                && matches!(
+                    verdict,
+                    Verdict::Keep {
+                        reason: KeepReason::ShortAmbiguous,
+                        ..
+                    }
+                )
+                && self.may_ride(core, current_layout, true)
+                && current_score.is_some_and(|written| {
+                    self.model
+                        .language(target_layout)
+                        .score(&target_core)
+                        .is_some_and(|decoded| {
+                            decoded.frequency.is_some() && decoded.ngram - written.ngram >= 0.8
+                        })
+                })
+            {
+                return Verdict::Switch {
+                    to: target_layout,
+                    confidence: Confidence::new(0.6),
+                };
+            }
+            return verdict;
         }
         if current_score.is_some_and(|score| score.frequency.is_some()) {
             return keep(Confidence::CERTAIN, KeepReason::KnownCurrent);
@@ -221,7 +257,22 @@ impl Detector {
         let target_total = target_score.total();
         let margin = target_total - current_total;
         let required_margin = match context.moment {
-            DecisionMoment::Boundary => self.config.boundary_margin,
+            DecisionMoment::Boundary => {
+                let adjustment = match prior {
+                    Some(layout)
+                        if layout == current_layout
+                            && target_score.frequency.is_none()
+                            && current_score.is_some_and(|score| !score.rare_pair) =>
+                    {
+                        0.25
+                    }
+                    Some(layout) if layout == target_layout && target_score.frequency.is_some() => {
+                        -0.25
+                    }
+                    _ => 0.0,
+                };
+                self.config.boundary_margin + adjustment
+            }
             DecisionMoment::MidWord => self.config.mid_word_margin,
         };
 
@@ -238,6 +289,76 @@ impl Detector {
         }
     }
 
+    /// A rare dictionary entry such as "ot" can extend a run that is already
+    /// ambiguous. Consider it only when both layouts render a plausible short token.
+    pub(crate) fn may_extend_pending(&self, strokes: &[KeyStroke], current: LayoutId) -> bool {
+        if current != LayoutId::Us
+            || strokes.len() >= MODEL_WORD_MIN
+            || !self.may_ride(strokes, current, true)
+        {
+            return false;
+        }
+        let written = current.layout().render(strokes);
+        written.chars().all(char::is_lowercase)
+            && self
+                .model
+                .language(current)
+                .score(&written)
+                .and_then(|score| score.frequency)
+                .is_some_and(|frequency| frequency <= RARE_CONTEXT_ENTRY_MAX_FREQUENCY)
+    }
+
+    /// A punctuation glyph in the active layout may be a letter in the other one.
+    /// Keep it in the word if that reading completes a known alternate spelling.
+    pub(crate) fn punctuation_is_separator(
+        &self,
+        prefix: &[KeyStroke],
+        current: LayoutId,
+        stroke: KeyStroke,
+        exceptions: &ExceptionSet,
+    ) -> bool {
+        let verdict = self.decide(prefix, current, DecisionContext::default(), exceptions);
+        let alternate = current.alternate();
+        let is_active_punctuation = !current.layout().render_key(stroke).is_alphabetic();
+        let letter_layout = if is_active_punctuation {
+            alternate
+        } else {
+            current
+        };
+        let layout = letter_layout.layout();
+        let mut extended = layout.render(prefix);
+        extended.push(layout.render_key(stroke));
+
+        if is_active_punctuation
+            && matches!(
+                verdict,
+                Verdict::Keep {
+                    reason: KeepReason::KnownCurrent,
+                    ..
+                }
+            )
+        {
+            return true;
+        }
+        if self
+            .model
+            .language(letter_layout)
+            .has_word_prefix(&extended)
+        {
+            return false;
+        }
+        if !is_active_punctuation {
+            return matches!(verdict, Verdict::Switch { .. });
+        }
+        self.may_ride(prefix, current, true)
+            || (matches!(verdict, Verdict::Switch { .. })
+                && self
+                    .model
+                    .language(alternate)
+                    .score(&alternate.layout().render(prefix))
+                    .is_some_and(|score| score.frequency.is_some()))
+    }
+
     /// Compute diagnostics on demand. The live decision path and this inspection use
     /// the same word normalization, model and exception set.
     pub(crate) fn inspect(
@@ -246,6 +367,7 @@ impl Detector {
         current: LayoutId,
         context: DecisionContext,
         exceptions: &ExceptionSet,
+        prior: Option<LayoutId>,
     ) -> DecisionInfo {
         let target = current.alternate();
         let core = trim_trailing_punctuation(strokes, target);
@@ -259,7 +381,7 @@ impl Detector {
                 .flatten()
         };
         DecisionInfo {
-            verdict: self.decide(strokes, current, context, exceptions),
+            verdict: self.decide_with_prior(strokes, current, context, exceptions, prior),
             core_length: core.len(),
             current_score: score(current),
             target_score: score(target),
@@ -352,6 +474,7 @@ impl Detector {
 const SHORT_WORD_MIN: usize = 2;
 const MODEL_WORD_MIN: usize = 4;
 const RARE_SHORT_ENTRY_MAX_FREQUENCY: u32 = 500;
+const RARE_CONTEXT_ENTRY_MAX_FREQUENCY: u32 = 1_500;
 const SHORT_TARGET_MIN_NGRAM: f32 = -2.7;
 const SHORT_NGRAM_MARGIN: f32 = 1.1;
 

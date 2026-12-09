@@ -1,4 +1,4 @@
-use engine::{Action, DecisionContext, LayoutId, Session, SessionEvent};
+use engine::{Action, DecisionContext, LayoutId, Separator, Session, SessionEvent};
 
 const CASES: &str = include_str!("../../../data/eval/sentences.tsv");
 
@@ -32,13 +32,8 @@ fn main() {
         let mut session = Session::default();
         let mut actual = String::new();
         let mut case_held = 0;
-        let mut next_word = true;
         for ch in expected.chars() {
             if ch.is_alphabetic() {
-                if next_word && active == intended {
-                    correct_words += 1;
-                }
-                next_word = false;
                 let stroke = intended.layout().keystrokes_for(&ch.to_string()).unwrap()[0];
                 session.handle(SessionEvent::Key {
                     stroke,
@@ -46,11 +41,15 @@ fn main() {
                 });
                 actual.push(active.layout().render_key(stroke));
             } else {
-                next_word = true;
-                let result = session.handle(SessionEvent::Boundary {
+                let result = session.handle(SessionEvent::Separator {
                     current_layout: active,
                     context: DecisionContext::default(),
-                    is_space: ch == ' ',
+                    separator: match ch {
+                        ' ' => Separator::Space,
+                        '.' | '!' | '?' | '\n' => Separator::SentenceEnd,
+                        mark => Separator::Punctuation(mark),
+                    },
+                    retroactive: true,
                 });
                 if let Some(Action::Rewrite {
                     delete_chars,
@@ -95,6 +94,7 @@ fn main() {
                 println!("{expected:?} -> {actual:?}");
             }
         } else {
+            correct_words += expected_words.len();
             false_conversions += actual_words
                 .iter()
                 .zip(&expected_words)
@@ -111,6 +111,13 @@ fn main() {
         "words held pending, median of per-sentence peaks: {}",
         held[(held.len() - 1) / 2]
     );
-    println!("false conversions in correct-layout sentences: {false_conversions}");
-    println!("words typed in intended layout across all sentences: {correct_words}");
+    println!("false conversions in correct-layout sentences: {false_conversions}/{correct_words}");
+    assert!(
+        resolved * 100 >= leads * 90,
+        "fewer than 90% of ambiguous leads resolved"
+    );
+    assert_eq!(
+        false_conversions, 0,
+        "false conversion in the sentence replay"
+    );
 }

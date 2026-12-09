@@ -100,7 +100,7 @@ typedef struct MovaAction {
 	size_t delete_chars;
 	const uint8_t *insert_utf8;
 	size_t insert_len;
-	/* Short words before the word that this rewrite carries, each followed by one Space. */
+	/* Short words before the word that this rewrite carries, each followed by its literal separators. */
 	size_t rider_count;
 	/* Byte offset in insert_utf8 where the word that decided the rewrite starts. */
 	size_t word_offset;
@@ -148,6 +148,23 @@ MovaAction mova_engine_boundary(
 	MovaLayout current_layout,
 	MovaTokenClass token_class,
 	uint8_t is_space
+);
+
+/* glyph is a literal separator, LF for Return, or zero for another boundary.
+ * Set retroactive only when earlier text and the caret are still safe to rewrite. */
+MovaAction mova_engine_sentence_boundary(
+	MovaEngine *engine,
+	MovaLayout current_layout,
+	MovaTokenClass token_class,
+	uint32_t glyph,
+	uint8_t retroactive
+);
+
+uint8_t mova_engine_punctuation_is_separator(
+	const MovaEngine *engine,
+	MovaLayout current_layout,
+	MovaPhysicalKey key,
+	uint8_t shift
 );
 
 /* Read only. Returns no text and does not invalidate a borrowed action string. */

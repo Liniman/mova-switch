@@ -23,11 +23,11 @@ A result with kind `MOVA_ACTION_REWRITE` asks the shell to switch the input sour
 
 `insert_utf8` stays valid until the next mutating call on the same handle. `MOVA_ACTION_ERROR` means a null handle or an invalid enum value.
 
-## Short-word runs
+## Sentence-aware rewrites
 
-A word of one to three letters is often too ambiguous to judge. When the engine keeps such a word only for that reason and it ended at a Space, it remembers it as undecided. Every action reports `undecided_words`, the number of such finished words the engine holds after the call, at most three. A shell that replays keys keeps exactly that many of its last finished words, each with its Space.
+`mova_engine_sentence_boundary` accepts the literal separator. Space, comma, colon and semicolon can extend a pending run. Period, exclamation mark, question mark and Return end the sentence. Pass zero for other boundaries. Set `retroactive` when the host can verify the caret in the same focused field with no active selection. When a physical key can be punctuation in one layout and a letter in the other, `mova_engine_punctuation_is_separator` can check the buffered word.
 
-When a later word converts automatically, the rewrite also covers the undecided words right before it. `rider_count` says how many. `delete_chars` and `insert_utf8` then span those words, one Space after each, and the word; the Spaces are part of the text, so the one-character-per-keystroke rule still holds when the shell replays each word's keys and its Space. `word_offset` is the byte offset in `insert_utf8` where the deciding word starts. An undo of such a rewrite has the same `rider_count` and restores the whole run in one step. Every rewrite that carries nothing has `rider_count` and `word_offset` 0.
+The action’s `undecided_words` reports how many finished words the engine still holds. The shell retains that suffix with its separators. In a rewrite, `rider_count` counts the carried words, `delete_chars` counts all characters replaced including those separators, and `word_offset` is the trigger word's byte offset in `insert_utf8`. A sentence-aware retroactive rewrite spans up to five words and 40 characters. Undo uses the same span. The legacy `mova_engine_boundary` API continues to carry up to three words separated by single spaces.
 
 ## Learning
 

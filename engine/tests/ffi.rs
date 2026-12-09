@@ -109,6 +109,39 @@ fn c_api_inspects_only_the_buffered_word_without_changing_the_decision() {
 }
 
 #[test]
+fn c_api_distinguishes_sentence_period_from_ukrainian_letter() {
+    use engine::ffi::{mova_engine_punctuation_is_separator, mova_engine_sentence_boundary};
+    use engine::PhysicalKey;
+
+    let handle = mova_engine_new();
+    let us = LayoutId::Us as u8;
+    let ua = LayoutId::UkrainianPc as u8;
+    let period = PhysicalKey::Period as u8;
+    unsafe {
+        type_word(handle, LayoutId::UkrainianPc, "дяку");
+        assert_eq!(
+            mova_engine_punctuation_is_separator(handle, us, period, 0),
+            0
+        );
+        mova_engine_key(handle, period, 0, us);
+        let action = mova_engine_sentence_boundary(handle, us, 0, '!' as u32, 1);
+        assert_eq!(action_text(&action), "дякую");
+
+        mova_engine_reset(handle);
+        for stroke in LayoutId::Us.layout().keystrokes_for("switching").unwrap() {
+            mova_engine_key(handle, stroke.key as u8, u8::from(stroke.shift), ua);
+        }
+        assert_eq!(
+            mova_engine_punctuation_is_separator(handle, ua, period, 0),
+            1
+        );
+        let action = mova_engine_sentence_boundary(handle, ua, 0, '.' as u32, 1);
+        assert_eq!(action_text(&action), "switching");
+        mova_engine_free(handle);
+    }
+}
+
+#[test]
 fn c_api_rejects_invalid_values_and_null_handles() {
     let handle = mova_engine_new();
     let action = unsafe { mova_engine_key(handle, 200, 0, LayoutId::Us as u8) };

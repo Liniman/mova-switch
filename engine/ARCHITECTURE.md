@@ -44,7 +44,9 @@ let action = session.handle(SessionEvent::Boundary {
 
 At a boundary, the short-word path checks familiar current-layout words and both decodings. For additional common Ukrainian candidates, it requires a strong bigram and trigram margin and a plausible target score. A small set of lowercase English abbreviations stays ambiguous. Very rare dictionary entries can be overridden when the source has a particularly unlikely letter pair and the Ukrainian target is on the stricter short-word list.
 
-Next to its state, the session keeps a run of at most three undecided short words. A word joins the run when the detector keeps it only as `ShortAmbiguous`, it ended at a Space, every key renders as a letter in both layouts, it is no listed common short word of its own layout, and its other rendering is one of the other language's (`RiderPolicy::TargetWords`). The next automatic switch takes the run along: one rewrite deletes and retypes the run, its Spaces and the word, and switches the layout once. Any other outcome ends the run: a word kept for another reason, a non-Space boundary, a layout change, an edit, a reset, or a manual conversion. The shell resets the session after a pause of two seconds between words. An undo restores the whole run; only the word that decided the switch earns a strike. `bin/eval` measures runs on `data/eval/phrases.tsv`, on held-out words in six-word phrases, and on every dictionary short word followed by a wrong-layout word.
+The sentence reducer keeps a contiguous run of ambiguous short words and their literal separators. A decisive later word can rewrite the run and itself at once. The rewrite covers at most five words and 40 characters. Undo restores both the original layout and the full span. An undo can teach an exception for the deciding word.
+
+A clear word sets the sentence’s language prior. The prior biases borderline scores and protects ambiguous words in the established layout. The reducer drops the prior and pending run after a sentence ends or on reset. If a sentence ends without sufficient evidence, the words stay as typed. The shell resets after cursor movement, focus changes and edits, and validates the caret before retroactive deletion. The legacy boundary API retains its three-word, single-space carry behavior.
 
 The compiled model contains sorted words and dense bigram and trigram scores for each language. The model builder owns source filtering, train and held-out separation, and serialization. `data/model.tsv` excludes the deterministic held-out set. `data/model-shipped.tsv` merges it back for the runtime dictionary. Runtime code only parses the committed shipped model, while the eval selects the held-out-safe model by default.
 
@@ -60,6 +62,7 @@ The compiled model contains sorted words and dense bigram and trigram scores for
 | `bin/build-data` | Reproducible model and held-out corpus generation. |
 | `bin/eval` | Quality and latency gates over held-out text. |
 | `bin/replay` | First-word fixes, switch delay, false conversions, and engine latency on a typing replay. |
+| `bin/sentence_replay` | End-of-sentence resolution and pending depth over ambiguous openings. |
 
 ## Alternatives
 
