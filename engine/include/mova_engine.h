@@ -108,6 +108,31 @@ typedef struct MovaAction {
 	size_t undecided_words;
 } MovaAction;
 
+enum {
+	MOVA_DECISION_UNAVAILABLE = 0,
+	MOVA_DECISION_SWITCH = 1,
+	MOVA_DECISION_PROTECTED = 2,
+	MOVA_DECISION_KNOWN_CURRENT = 3,
+	MOVA_DECISION_SHORT_AMBIGUOUS = 4,
+	MOVA_DECISION_INSUFFICIENT_EVIDENCE = 5,
+};
+
+typedef struct MovaWordScore {
+	uint8_t available;
+	uint8_t rare_pair;
+	uint32_t frequency; /* Zero marks a dictionary miss. */
+	float ngram;
+	float total;
+} MovaWordScore;
+
+typedef struct MovaDecisionInfo {
+	uint8_t verdict;
+	float confidence;
+	size_t core_length;
+	MovaWordScore current;
+	MovaWordScore target;
+} MovaDecisionInfo;
+
 MovaEngine *mova_engine_new(void);
 void mova_engine_free(MovaEngine *engine);
 
@@ -123,6 +148,13 @@ MovaAction mova_engine_boundary(
 	MovaLayout current_layout,
 	MovaTokenClass token_class,
 	uint8_t is_space
+);
+
+/* Read only. Returns no text and does not invalidate a borrowed action string. */
+MovaDecisionInfo mova_engine_inspect_word(
+	const MovaEngine *engine,
+	MovaLayout current_layout,
+	MovaTokenClass token_class
 );
 
 MovaAction mova_engine_edit(MovaEngine *engine);

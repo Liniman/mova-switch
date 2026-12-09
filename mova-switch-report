@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Summarize MovaSwitch learning failures with the separate Jev CLI."""
+
+import argparse
+import collections
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+LOG_DIR = pathlib.Path.home() / "Library/Application Support/MovaSwitch"
+FAILURES = {"false_positive", "miss", "converted_late"}
+CLASSES = {
+    "short-word": "An ordinary word of one to four letters, with a clear intended layout.",
+    "name": "A proper name, place, brand, or uncommon surname.",
+    "mixed-script": "Intentional mixed writing systems within a word or phrase.",
+    "code-identifier": "A programming identifier, command, acronym used in code, or flag.",
+    "url": "A URL, domain, email address, or filesystem path.",
+    "slang-transliteration": "Slang, chat abbreviations, or a deliberate transliteration.",
+    "true-ambiguity": "Both decodings are plausible, including clashes with lowercase initials.",
+    "engine-bug": "Clear intended layout and evidence of a scoring or decision error outside the other categories.",
+}
+QUESTION = "failure=Which single category best explains this layout failure?|" + "|".join(
+    f"{key}={value}" for key, value in CLASSES.items()
+)
+
+
+def read_failures(paths):
+    failures = []
+    reverted = set()
+    skipped = 0
+    for path in paths:
+        with path.open(encoding="utf-8") as log:
+            for line in log:
+                try:
+                    event = json.loads(line)
+                    kind = event["kind"]
+                    if kind not in FAILURES:
+                        continue
+                    word = event["word"]
+                    if not all(isinstance(word[key], str) for key in ("as_typed", "us", "ukrainian_pc")):
+                        raise ValueError
+                    rewrite_id = event.get("rewrite_id")
+                    if not isinstance(rewrite_id, (str, type(None))):
+                        raise ValueError
+                    if kind == "false_positive" and rewrite_id:
+                        reverted.add(rewrite_id)
+                    failures.append(event)
+                except (KeyError, TypeError, ValueError):
+                    skipped += 1
+    return [
+        event
+        for event in failures
+        if event["kind"] != "converted_late" or event.get("rewrite_id") not in reverted
+    ], skipped
+
+
+def classifier_input(event):
+    word = event["word"]
+    return json.dumps(
+        {
+            "event": event["kind"],
+            "as_typed": word["as_typed"],
+            "us": word["us"],
+            "ukrainian_pc": word["ukrainian_pc"],
+            "layout_as_typed": word.get("layout_as_typed"),
+            "diagnostics": word.get("diagnostics"),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+
+
+def classifier_env():
+    env = os.environ.copy()
+    if env.get("TYPESAFE_API_KEY"):
+        return env
+    ref = env.get("MOVA_JEV_OP_REF")
+    if not ref or not ref.startswith("op://"):
+        raise RuntimeError("Set TYPESAFE_API_KEY or set MOVA_JEV_OP_REF to a 1Password secret reference.")
+    result = subprocess.run(
+        ["op", "read", ref], stdin=subprocess.DEVNULL, capture_output=True,
+        text=True, timeout=30, check=True,
+    )
+    if not result.stdout.strip():
+        raise RuntimeError("1Password returned an empty Jev credential.")
+    env["TYPESAFE_API_KEY"] = result.stdout.strip()
+    return env
+
+
+def classify(state, env, minimum_confidence):
+    result = subprocess.run(
+        ["jev", "--raw", "--choice", QUESTION],
+        input=state, capture_output=True, text=True, env=env, timeout=70, check=True,
+    )
+    answer = json.loads(result.stdout)["answers"]["failure"]
+    label, confidence = answer["choice"], float(answer["confidence"])
+    if label not in CLASSES or not 0 <= confidence <= 1:
+        raise ValueError("invalid Jev response")
+    return label if confidence >= minimum_confidence else "needs-review"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", nargs="*", type=pathlib.Path, help="JSONL input files, oldest first")
+    parser.add_argument("--send-to-jev", action="store_true", help="send failure words and scores to TypeSafe AI")
+    parser.add_argument("--min-confidence", type=float, default=0.65)
+    parser.add_argument("--limit", type=int, help="classify at most this many of the most recent failures")
+    args = parser.parse_args()
+    if not 0 <= args.min_confidence <= 1 or (args.limit is not None and args.limit < 1):
+        parser.error("confidence must be in [0, 1] and limit must be positive")
+    paths = args.logs or [
+        path for name in ("learning-log.previous.jsonl", "learning-log.jsonl")
+        if (path := LOG_DIR / name).is_file()
+    ]
+    if not paths:
+        parser.exit(1, "No Learning Log files found. Pass the path to a JSONL log.\n")
+    try:
+        events, skipped = read_failures(paths)
+    except (OSError, UnicodeError):
+        parser.exit(1, "Could not read a Learning Log file.\n")
+    counts = collections.Counter(event["kind"] for event in events)
+    print(f"{len(events)} failures ({dict(counts)}); {skipped} unreadable rows.")
+    if not events or not args.send_to_jev:
+        return 0
+    try:
+        env = classifier_env()
+    except RuntimeError as error:
+        parser.exit(1, f"{error}\n")
+    except (OSError, subprocess.SubprocessError):
+        parser.exit(1, "Could not read the Jev credential from 1Password.\n")
+
+    events = events[-args.limit:] if args.limit is not None else events
+    labels = {}
+    counts = collections.Counter()
+    examples = collections.defaultdict(list)
+    for event in events:
+        state = classifier_input(event)
+        if state not in labels:
+            try:
+                labels[state] = classify(state, env, args.min_confidence)
+            except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+                print("Jev request failed. The table includes completed classifications.", file=sys.stderr)
+                break
+        label = labels[state]
+        counts[label] += 1
+        example = json.dumps(event["word"]["as_typed"], ensure_ascii=False)
+        if example not in examples[label] and len(examples[label]) < 3:
+            examples[label].append(example)
+
+    print(f"\n{'Class':<24} {'Count':>6}  Example words as typed")
+    for label, count in counts.most_common():
+        print(f"{label:<24} {count:>6}  {', '.join(examples[label])}")
+    classified = sum(counts.values())
+    print(f"\nClassified {classified} of {len(events)} selected failures.")
+    return 0 if classified == len(events) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

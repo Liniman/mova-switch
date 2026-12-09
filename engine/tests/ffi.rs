@@ -3,8 +3,8 @@ use std::{slice, str};
 use engine::{
     ffi::{
         mova_engine_boundary, mova_engine_convert, mova_engine_edit, mova_engine_free,
-        mova_engine_key, mova_engine_new, mova_engine_reset, mova_engine_undo, MovaAction,
-        MovaActionKind, MovaEngine,
+        mova_engine_inspect_word, mova_engine_key, mova_engine_new, mova_engine_reset,
+        mova_engine_undo, MovaAction, MovaActionKind, MovaEngine,
     },
     LayoutId, Span,
 };
@@ -80,6 +80,32 @@ fn c_api_edit_blocks_and_convert_forces() {
     assert_eq!(convert.span, Span::CurrentWord as u8);
     assert_eq!(action_text(&convert), "руддщ");
     unsafe { mova_engine_free(handle) };
+}
+
+#[test]
+fn c_api_inspects_only_the_buffered_word_without_changing_the_decision() {
+    let handle = mova_engine_new();
+    let us = LayoutId::Us as u8;
+    unsafe {
+        assert_eq!(mova_engine_inspect_word(handle, us, 0).verdict, 0);
+        type_word(handle, LayoutId::UkrainianPc, "що");
+        let info = mova_engine_inspect_word(handle, us, 0);
+        assert_eq!(info.verdict, 1);
+        assert_eq!(info.core_length, 2);
+        assert_eq!(info.current.rare_pair, 1);
+        assert_ne!(info.target.frequency, 0);
+        assert!(info.target.ngram > info.current.ngram);
+        let rewrite = mova_engine_boundary(handle, us, 0, 1);
+        assert_eq!(rewrite.kind, MovaActionKind::Rewrite);
+        assert_eq!(rewrite.confidence, info.confidence);
+        assert_eq!(mova_engine_inspect_word(handle, us, 0).verdict, 0);
+        assert_eq!(action_text(&rewrite), "що");
+
+        type_word(handle, LayoutId::Us, "hello");
+        mova_engine_edit(handle);
+        assert_eq!(mova_engine_inspect_word(handle, us, 0).verdict, 0);
+        mova_engine_free(handle);
+    }
 }
 
 #[test]

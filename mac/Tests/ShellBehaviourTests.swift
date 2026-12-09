@@ -159,6 +159,11 @@ enum ShellBehaviourTests {
 	static var failures = 0
 
 	static func main() throws {
+		try checkLogRotation()
+		if CommandLine.arguments.contains("--learning-log-only") {
+			print("learning-log-tests=passed")
+			return
+		}
 		let translator = try KeyboardLayoutTranslator()
 		checkEngineLayoutsMatchMacOS(translator)
 
@@ -174,11 +179,71 @@ enum ShellBehaviourTests {
 			}
 			run(coreName, desk)
 		}
+		checkLearningEvents(translator)
 		guard failures == 0 else {
 			print("shell-behaviour-tests=failed count=\(failures)")
 			exit(1)
 		}
 		print("shell-behaviour-tests=passed")
+	}
+
+	private static func checkLogRotation() throws {
+		let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+		let file = directory.appendingPathComponent("learning-log.jsonl")
+		let previous = directory.appendingPathComponent("learning-log.previous.jsonl")
+		let limit = 700
+		let log = LearningLog(directory: directory, fileLimit: limit)
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let diagnostics = DecisionDiagnostics(
+			verdict: "known_current", confidence: 1, coreLength: 5, current: nil, target: nil
+		)
+		let word = LearningWord(
+			asTyped: "hello", us: "hello", ukrainianPc: "руддщ", layoutAsTyped: .us,
+			appBundleId: "test.mova", diagnostics: diagnostics
+		)
+		let event = LearningEvent(kind: .leftAlone, word: word, layoutBefore: .us, layoutAfter: .us)
+		for _ in 0..<5 { log.record(event) }
+		log.flush()
+		for url in [file, previous] {
+			let data = try Data(contentsOf: url)
+			precondition(!data.isEmpty && data.count <= limit)
+			let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+			precondition((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+			for line in String(decoding: data, as: UTF8.self).split(separator: "
+") {
+				let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+				precondition(row?["kind"] as? String == "left_alone")
+				let encodedWord = row?["word"] as? [String: Any]
+				precondition(encodedWord?["as_typed"] as? String == "hello")
+			}
+		}
+		try log.clear()
+		try log.clear()
+		precondition(!FileManager.default.fileExists(atPath: file.path))
+		precondition(!FileManager.default.fileExists(atPath: previous.path))
+	}
+
+	private static func checkLearningEvents(_ translator: KeyboardLayoutTranslator) {
+		let core = RustDecisionCore(exceptionStore: MemoryExceptions())!
+		let desk = SimulatedDesk(translator: translator, core: core)
+		var records: [LearningEvent] = []
+		desk.controller.onLearningEvent = { records.append($0) }
+		desk.type("hello ")
+		precondition(records.isEmpty)
+		desk.controller.learningBundleID = { "test.mova" }
+		desk.policy = .inert
+		desk.type("hello ")
+		precondition(records.isEmpty)
+		desk.policy = .automatic
+		desk.type("hello ")
+		desk.type("nf ghbdsn ")
+		desk.tapOption()
+		desk.type("ys ")
+		desk.tapOption()
+		precondition(records.map(\.kind) == [.leftAlone, .autoConverted, .convertedLate, .falsePositive, .miss])
+		precondition(records[1].word.asTyped == "ghbdsn" && records[1].rewriteId == records[3].rewriteId)
+		precondition(records[2].word.asTyped == "nf" && records[2].wordsUntilSwitch == 2)
+		precondition(records[4].word.ukrainianPc == "ні")
 	}
 
 	static func run(_ core: String, _ makeDesk: () -> SimulatedDesk) {

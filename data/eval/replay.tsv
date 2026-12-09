@@ -58,3 +58,7 @@ ambiguity	ukrainian-pc	ні по ру щр фі тщ іуу
 ambiguity	us	yt ns vb ru hi top pryvit dyakuyu
 protected	us	code:toString code:getUserId code:snake_case url:https://example.org path:src/main.rs
 protected	ukrainian-pc	приїхав code:функція code:мій_код щойно
+# Synthetic regressions from the first Jev report.
+feedback-name	us	Keith
+feedback-code	us	code:getUserID
+feedback-url	us	url:https://example.org/docs

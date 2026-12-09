@@ -20,4 +20,8 @@ while IFS= read -r source; do sources+=("$source"); done < <("$root/swift-source
 	-o "$build/ShellBehaviourTests"
 
 # The tests read the U.S. and Ukrainian – PC input sources, which a CI runner does not have.
-[[ "${1:-}" == "--compile-only" ]] || "$build/ShellBehaviourTests"
+if [[ "${1:-}" == "--compile-only" ]]; then
+	"$build/ShellBehaviourTests" --learning-log-only
+else
+	"$build/ShellBehaviourTests"
+fi

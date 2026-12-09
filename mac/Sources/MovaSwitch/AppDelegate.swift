@@ -5,6 +5,7 @@ import CoreGraphics
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 	private let preferences = PreferenceStore()
+	private let learningLog = LearningLog()
 	private var statusItem: NSStatusItem!
 	private let menu = NSMenu()
 	private var core: DecisionCore?
@@ -31,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 	func applicationWillTerminate(_ notification: Notification) {
 		watchdog?.invalidate()
 		controller?.stop()
+		learningLog.flush()
 	}
 
 	func menuWillOpen(_ menu: NSMenu) {
@@ -53,6 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 			controller.onRewrite = { [weak self] _ in
 				guard let self, self.preferences.soundEnabled else { return }
 				NSSound(named: "Tink")?.play()
+			}
+			if rust != nil {
+				controller.learningBundleID = { [weak self] in self?.learningBundleID }
+				controller.onLearningEvent = { [weak self] event in self?.learningLog.record(event) }
 			}
 			controller.onTapStateChange = { [weak self] in self?.updateStatusItem() }
 			self.core = core
@@ -102,6 +108,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 		case .manualOnly: return .manualOnly
 		case .off: return .inert
 		}
+	}
+
+	private var learningBundleID: String? {
+		guard preferences.learningLogEnabled, typingPolicy == .automatic,
+			  let app = NSWorkspace.shared.frontmostApplication,
+			  let bundleID = app.bundleIdentifier, bundleID == frontmostBundleID,
+			  !PreferenceStore.defaultManualOnlyBundleIDs.contains(bundleID),
+			  AXSelectionConverter.canRecordLearningDecision(in: app.processIdentifier),
+			  !IsSecureEventInputEnabled() else { return nil }
+		return bundleID
 	}
 
 	private var runtimeState: RuntimeState {
@@ -169,6 +185,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 		sound.state = preferences.soundEnabled ? .on : .off
 		menu.addItem(sound)
 		menu.addItem(item("Never-Convert Words…", #selector(showExceptions)))
+		let learning = item("Learning Log", #selector(toggleLearningLog), enabled: core is RustDecisionCore)
+		learning.state = preferences.learningLogEnabled ? .on : .off
+		menu.addItem(learning)
+		menu.addItem(item("Clear Learning Log", #selector(clearLearningLog)))
 		menu.addItem(.separator())
 		menu.addItem(item("Tap Right Option to undo, convert a word, or convert a selection", nil, enabled: false))
 		menu.addItem(item("Decision core: \(core?.name ?? "unavailable")", nil, enabled: false))
@@ -246,6 +266,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 	@objc private func toggleSound() {
 		preferences.soundEnabled.toggle()
+	}
+
+	@objc private func toggleLearningLog() {
+		if !preferences.learningLogEnabled {
+			let alert = NSAlert()
+			alert.messageText = "Turn on the Learning Log?"
+			alert.informativeText = "MovaSwitch will save decision words, their layout decodings, and app identifiers on this Mac."
+			alert.addButton(withTitle: "Turn On")
+			alert.addButton(withTitle: "Cancel")
+			guard alert.runModal() == .alertFirstButtonReturn else { return }
+		}
+		preferences.learningLogEnabled.toggle()
+		controller?.reset()
+	}
+
+	@objc private func clearLearningLog() {
+		controller?.reset()
+		do {
+			try learningLog.clear()
+		} catch {
+			let alert = NSAlert()
+			alert.messageText = "Couldn’t clear the Learning Log"
+			alert.informativeText = "Check access to the MovaSwitch folder in Library/Application Support."
+			alert.runModal()
+		}
 	}
 
 	@objc private func showExceptions() {
