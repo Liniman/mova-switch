@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -180,6 +181,7 @@ enum ShellBehaviourTests {
 			run(coreName, desk)
 		}
 		checkLearningEvents(translator)
+		checkRetroactiveCorrection(translator)
 		guard failures == 0 else {
 			print("shell-behaviour-tests=failed count=\(failures)")
 			exit(1)
@@ -234,15 +236,49 @@ enum ShellBehaviourTests {
 		desk.type("hello ")
 		precondition(records.isEmpty)
 		desk.policy = .automatic
-		desk.type("hello ")
+		desk.type("hello")
+		desk.press(36)
 		desk.type("nf ghbdsn ")
 		desk.tapOption()
 		desk.type("ys ")
 		desk.tapOption()
-		precondition(records.map(\.kind) == [.leftAlone, .autoConverted, .convertedLate, .falsePositive, .miss])
+		precondition(records.map(\.kind) == [.leftAlone, .autoConverted, .retro, .falsePositive, .miss])
 		precondition(records[1].word.asTyped == "ghbdsn" && records[1].rewriteId == records[3].rewriteId)
-		precondition(records[2].word.asTyped == "nf" && records[2].wordsUntilSwitch == 2)
+		precondition(records[2].word.asTyped == "nf" && records[2].wordsUntilSwitch == 2 && records[2].spanLength == 9)
 		precondition(records[4].word.ukrainianPc == "ні")
+	}
+
+	private static func checkRetroactiveCorrection(_ translator: KeyboardLayoutTranslator) {
+		func desk() -> SimulatedDesk {
+			SimulatedDesk(translator: translator, core: RustDecisionCore(exceptionStore: MemoryExceptions())!)
+		}
+
+		let confirmed = desk()
+		let element = AXUIElementCreateSystemWide()
+		confirmed.controller.inspectCaret = { [unowned confirmed] in
+			TextCursor(element: element, offset: confirmed.document.utf16.count)
+		}
+		confirmed.type("ys,  ")
+		confirmed.clock += EventTapController.runPause + 1
+		confirmed.type("ghbdsn.")
+		expect("rust", confirmed, "ні,  привіт.", .ukrainianPC, "retro keeps punctuation and spacing")
+		confirmed.tapOption()
+		expect("rust", confirmed, "ys,  ghbdsn.", .us, "one tap undoes the full retroactive edit")
+
+		let moved = desk()
+		var offset = 0
+		moved.controller.inspectCaret = { [unowned moved] in
+			TextCursor(element: element, offset: moved.document.utf16.count + offset)
+		}
+		moved.type("ys ")
+		offset = 1
+		moved.type("ghbdsn ")
+		expect("rust", moved, "ys ghbdsn ", .us, "retro stops if the caret moved")
+
+		let english = desk()
+		english.layout = .ukrainianPC
+		english.type("i am switching.")
+		expect("rust", english, "i am switching.", .us, "a terminal period can arrive as a letter")
 	}
 
 	static func run(_ core: String, _ makeDesk: () -> SimulatedDesk) {

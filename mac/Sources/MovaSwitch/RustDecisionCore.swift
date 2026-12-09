@@ -30,9 +30,11 @@ final class RustDecisionCore: DecisionCore {
 			return decode(mova_engine_key(engine, key, stroke.shifted ? 1 : 0, Self.code(stroke.layout)))
 		case .edit:
 			return decode(mova_engine_edit(engine))
-		case .boundary(let layout, let automatic, let isSpace):
+		case .boundary(let layout, let automatic, let glyph, let retroactive):
 			let tokenClass = automatic ? UInt8(MOVA_TOKEN_PLAIN) : UInt8(MOVA_TOKEN_CODE)
-			return decode(mova_engine_boundary(engine, Self.code(layout), tokenClass, isSpace ? 1 : 0))
+			return decode(mova_engine_sentence_boundary(
+				engine, Self.code(layout), tokenClass, glyph?.unicodeScalars.first?.value ?? 0, retroactive ? 1 : 0
+			))
 		case .undo:
 			return decode(mova_engine_undo(engine))
 		case .convert:
@@ -46,6 +48,11 @@ final class RustDecisionCore: DecisionCore {
 	func clearExceptions() {
 		mova_engine_clear_exceptions(engine)
 		exceptionStore.removeAllExceptions()
+	}
+
+	func punctuationIsSeparator(_ stroke: PhysicalKeyStroke) -> Bool {
+		guard let key = Self.physicalKeys[stroke.keyCode] else { return false }
+		return mova_engine_punctuation_is_separator(engine, Self.code(stroke.layout), key, stroke.shifted ? 1 : 0) != 0
 	}
 
 	func diagnostics(for layout: SupportedLayout) -> DecisionDiagnostics? {

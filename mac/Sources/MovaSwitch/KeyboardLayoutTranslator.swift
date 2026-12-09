@@ -70,6 +70,11 @@ final class KeyboardLayoutTranslator: LayoutTranslating, InputSourceControl {
 		}
 	}
 
+	func stroke(for character: Character, layout: SupportedLayout) -> PhysicalKeyStroke? {
+		guard let key = keysByCharacter[layout]?[character] else { return nil }
+		return PhysicalKeyStroke(keyCode: key.keyCode, shifted: key.shifted, layout: layout)
+	}
+
 	func text(for strokes: [PhysicalKeyStroke], using layout: SupportedLayout) -> String? {
 		var result = ""
 		for stroke in strokes {

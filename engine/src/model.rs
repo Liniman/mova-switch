@@ -108,6 +108,14 @@ pub(crate) struct LanguageModel {
 }
 
 impl LanguageModel {
+    pub(crate) fn has_word_prefix(&self, prefix: &str) -> bool {
+        let prefix = prefix.to_lowercase().replace(['’', 'ʼ'], "'");
+        let index = self.words.partition_point(|(word, _)| word < &prefix);
+        self.words
+            .get(index)
+            .is_some_and(|(word, _)| word.starts_with(&prefix))
+    }
+
     pub(crate) fn score(&self, text: &str) -> Option<WordScore> {
         let symbols = self.alphabet.len() + 2;
         let start = self.alphabet.len();

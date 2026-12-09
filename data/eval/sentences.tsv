@@ -1,0 +1,25 @@
+# initial layout	pending lead words	expected text
+us	1	ні  сьогодні залишусь.
+us	1	ні, сьогодні залишусь!
+us	2	ні, ще зачекай.
+us	3	ні, ще  не вирішили.
+us	3	я  не, ми розберемось.
+us	2	а ще, може підемо.
+us	3	ні  ми  ще працюємо.
+us	1	ні, дякую!
+us	1	ні, зачекай?
+ukrainian-pc	2	i am switching.
+ukrainian-pc	2	i  am waiting.
+ukrainian-pc	2	i, am waiting!
+ukrainian-pc	3	oh, i  am listening.
+ukrainian-pc	3	i  am, a teacher.
+ukrainian-pc	1	oh, absolutely!
+us	0	ys, please stay here.
+us	0	ys  watch the road.
+us	0	the ys team stayed.
+us	0	yt, watch it!
+us	0	write to the db team.
+ukrainian-pc	0	ру, будь ласка.
+ukrainian-pc	0	ще, не забудь!
+us	0	ys.
+ukrainian-pc	0	ш.
