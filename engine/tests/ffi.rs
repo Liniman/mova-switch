@@ -150,8 +150,8 @@ fn c_api_keeps_a_deferred_comma_when_completing_the_word() {
     let us = LayoutId::Us as u8;
     let comma = PhysicalKey::Comma as u8;
     unsafe {
-        type_word(handle, LayoutId::UkrainianPc, "ні");
-        // The same stroke can continue the Ukrainian word "ніби".
+        type_word(handle, LayoutId::UkrainianPc, "та");
+        // The same stroke can continue the Ukrainian word "табір".
         assert_eq!(
             mova_engine_punctuation_is_separator(handle, us, comma, 0),
             0
@@ -162,13 +162,13 @@ fn c_api_keeps_a_deferred_comma_when_completing_the_word() {
         type_word(handle, LayoutId::UkrainianPc, "привіт");
         let retro = mova_engine_sentence_boundary(handle, us, 0, '.' as u32, 1);
         assert_eq!(retro.rider_count, 1);
-        assert_eq!(action_text(&retro), "ні, привіт");
+        assert_eq!(action_text(&retro), "та, привіт");
         let undo = mova_engine_undo(handle);
-        assert_eq!(action_text(&undo), "ys, ghbdsn");
+        assert_eq!(action_text(&undo), "nf, ghbdsn");
         mova_engine_reset(handle);
-        type_word(handle, LayoutId::UkrainianPc, "ніби");
+        type_word(handle, LayoutId::UkrainianPc, "табір");
         let full_word = mova_engine_sentence_boundary(handle, us, 0, ' ' as u32, 1);
-        assert_eq!(action_text(&full_word), "ніби");
+        assert_eq!(action_text(&full_word), "табір");
         mova_engine_free(handle);
     }
 }

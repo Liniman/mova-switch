@@ -309,7 +309,7 @@ fn rider_policy_decides_whether_a_non_word_rides() {
 #[test]
 fn sentence_retro_preserves_separators_and_undoes_in_one_step() {
     let mut session = Session::default();
-    type_word(&mut session, US, UA, "ні");
+    type_word(&mut session, US, UA, "та");
     assert_eq!(
         sentence_boundary(&mut session, US, Separator::Punctuation(',')),
         None
@@ -321,19 +321,19 @@ fn sentence_retro_preserves_separators_and_undoes_in_one_step() {
     assert_eq!(session.undecided_words(), 2);
     type_word(&mut session, US, UA, "зачекай");
     let action = sentence_boundary(&mut session, US, Separator::SentenceEnd).unwrap();
-    assert_eq!(riders(&action), (2, "ні, ще  ".len()));
+    assert_eq!(riders(&action), (2, "та, ще  ".len()));
     assert_eq!(
         rewrite(Some(action)),
         Some((
             Span::WordAndBoundary,
             15,
-            "ні, ще  зачекай".into(),
+            "та, ще  зачекай".into(),
             UA,
             false
         ))
     );
     let undo = session.handle(SessionEvent::Undo).unwrap();
-    assert_eq!(riders(&undo), (2, "ys, ot  ".len()));
+    assert_eq!(riders(&undo), (2, "nf, ot  ".len()));
     let original = US
         .layout()
         .render(&UA.layout().keystrokes_for("зачекай").unwrap());
@@ -342,7 +342,7 @@ fn sentence_retro_preserves_separators_and_undoes_in_one_step() {
         Some((
             Span::WordAndBoundary,
             15,
-            format!("ys, ot  {original}"),
+            format!("nf, ot  {original}"),
             US,
             false
         ))
@@ -362,14 +362,14 @@ fn sentence_closes_on_uncertainty_or_unsafe_caret() {
         },
     ] {
         let mut session = Session::default();
-        type_word(&mut session, US, UA, "ні");
+        type_word(&mut session, US, UA, "та");
         assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
         assert_eq!(session.undecided_words(), 1);
         assert_eq!(session.handle(stop), None);
         assert_eq!(session.undecided_words(), 0);
     }
     let mut session = Session::default();
-    type_word(&mut session, US, UA, "ні");
+    type_word(&mut session, US, UA, "та");
     sentence_boundary(&mut session, US, Separator::Space);
     type_word(&mut session, US, UA, "привіт");
     let action = session
@@ -393,7 +393,7 @@ fn sentence_prior_resolves_toward_established_language() {
         rewrite(sentence_boundary(&mut session, US, Separator::SentenceEnd)),
         Some((Span::WordAndBoundary, 2, "ні".into(), UA, false))
     );
-    type_word(&mut session, US, UA, "ні");
+    type_word(&mut session, US, UA, "та");
     assert_eq!(
         sentence_boundary(&mut session, US, Separator::SentenceEnd),
         None
@@ -413,7 +413,7 @@ fn sentence_retro_limits_words_and_characters() {
     for extra_spaces in [0, 30] {
         let mut session = Session::default();
         for _ in 0..6 {
-            type_word(&mut session, US, UA, "ні");
+            type_word(&mut session, US, UA, "та");
             assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
         }
         for _ in 0..extra_spaces {
@@ -424,6 +424,58 @@ fn sentence_retro_limits_words_and_characters() {
         assert_eq!(riders(&action).0, if extra_spaces == 0 { 4 } else { 1 });
         assert!(rewrite(Some(action)).unwrap().1 <= 40);
     }
+}
+
+#[test]
+fn a_final_period_key_is_a_letter_when_the_prefix_is_only_a_rare_word() {
+    // `Xtrf.` is `Чекаю`. The dictionary lacks `чекаю`, and `чека` is a rare entry, so the
+    // period key must stay the letter ю instead of ending the sentence after `Чека`.
+    let mut session = Session::default();
+    type_word(&mut session, US, UA, "Чекаю");
+    let action = sentence_boundary(&mut session, US, Separator::Space);
+    assert_eq!(
+        rewrite(action),
+        Some((Span::WordAndBoundary, 5, "Чекаю".into(), UA, false))
+    );
+
+    // A common prefix still ends the sentence: `Ghbdsn.` is `Привіт.`
+    let mut session = Session::default();
+    type_word(&mut session, US, UA, "Привітю");
+    let action = sentence_boundary(&mut session, US, Separator::Space);
+    assert_eq!(
+        rewrite(action),
+        Some((Span::WordAndBoundary, 7, "Привіт.".into(), UA, false))
+    );
+}
+
+#[test]
+fn ys_and_ot_convert_only_when_they_open_a_sentence() {
+    for (word, expected) in [("ні", "ні"), ("ще", "ще")] {
+        let mut session = Session::default();
+        type_word(&mut session, US, UA, word);
+        let action = sentence_boundary(&mut session, US, Separator::Space);
+        assert_eq!(
+            rewrite(action),
+            Some((Span::WordAndBoundary, 2, expected.into(), UA, false))
+        );
+    }
+
+    // Inside an English sentence they read as initials and stay.
+    let mut session = Session::default();
+    for word in ["the", "ys", "team"] {
+        type_word(&mut session, US, US, word);
+        assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+    }
+
+    // A sentence end opens the next sentence again.
+    let mut session = Session::default();
+    type_word(&mut session, US, US, "ok");
+    assert_eq!(
+        sentence_boundary(&mut session, US, Separator::SentenceEnd),
+        None
+    );
+    type_word(&mut session, US, UA, "ні");
+    assert!(sentence_boundary(&mut session, US, Separator::Space).is_some());
 }
 
 fn sentence_boundary(

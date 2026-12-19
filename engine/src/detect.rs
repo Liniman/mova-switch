@@ -355,13 +355,16 @@ impl Detector {
         if !is_active_punctuation {
             return matches!(verdict, Verdict::Switch { .. });
         }
+        // The dictionary misses common forms such as `чекаю` and `знаю`. A prefix that is
+        // only a rare entry (`чека`) is no evidence that the mark ends the word.
         self.may_ride(prefix, current, true)
             || (matches!(verdict, Verdict::Switch { .. })
                 && self
                     .model
                     .language(alternate)
                     .score(&alternate.layout().render(prefix))
-                    .is_some_and(|score| score.frequency.is_some()))
+                    .and_then(|score| score.frequency)
+                    .is_some_and(|frequency| frequency > RARE_SHORT_ENTRY_MAX_FREQUENCY))
     }
 
     /// Compute diagnostics on demand. The live decision path and this inspection use
@@ -413,10 +416,11 @@ impl Detector {
             && listed_target
             && written.chars().all(char::is_lowercase)
             && written_score.is_some_and(|score| {
-                score.rare_pair
-                    && score
-                        .frequency
-                        .is_some_and(|frequency| frequency <= RARE_SHORT_ENTRY_MAX_FREQUENCY)
+                score.frequency.is_some_and(|frequency| {
+                    (score.rare_pair && frequency <= RARE_SHORT_ENTRY_MAX_FREQUENCY)
+                        || (OPENERS_OVER_RARE_ENTRY.contains(&decoded)
+                            && frequency <= RARE_CONTEXT_ENTRY_MAX_FREQUENCY)
+                })
             });
         if common_here || (dictionary_word && !weak_entry) {
             return keep(Confidence::CERTAIN, KeepReason::KnownCurrent);
@@ -436,13 +440,56 @@ impl Detector {
                             && decoded.ngram - written.ngram >= SHORT_NGRAM_MARGIN
                     })
             });
-        if (listed_target && !dictionary_word) || model_supports_switch {
+        if (listed_target && (!dictionary_word || weak_entry))
+            || model_supports_switch
+            || self.titlecase_opening(current, written, decoded, written_score)
+        {
             return Verdict::Switch {
                 to: target,
                 confidence: Confidence::new(0.6),
             };
         }
         keep(Confidence::CERTAIN, KeepReason::ShortAmbiguous)
+    }
+
+    /// A capitalized two- or three-letter word with no dictionary entry, such as `Ys` for
+    /// `Ні` or `Wt` for `Це`, usually opens a message. The abbreviations these spellings
+    /// collide with are written in lowercase or in capitals (which stay protected), so the
+    /// capital resolves the opening word without waiting for the next one. Dictionary
+    /// entries such as `Oj` stay ambiguous.
+    fn titlecase_opening(
+        &self,
+        current: LayoutId,
+        written: &str,
+        decoded: &str,
+        written_score: Option<WordScore>,
+    ) -> bool {
+        let mut letters = written.chars();
+        let titlecase =
+            letters.next().is_some_and(char::is_uppercase) && letters.all(char::is_lowercase);
+        let target = current.alternate();
+        titlecase
+            && rider_targets(target).contains(&decoded)
+            && !written_score.is_some_and(|score| score.frequency.is_some())
+            && self
+                .model
+                .language(target)
+                .score(decoded)
+                .is_some_and(|score| {
+                    score.frequency.is_some() && score.ngram >= SHORT_TARGET_MIN_NGRAM
+                })
+    }
+
+    /// Whether the word converts only when it opens a sentence or a message.
+    pub(crate) fn is_opener_only(&self, strokes: &[KeyStroke], current: LayoutId) -> bool {
+        current == LayoutId::Us
+            && OPENERS_ONLY.contains(
+                &LayoutId::UkrainianPc
+                    .layout()
+                    .render(strokes)
+                    .to_lowercase()
+                    .as_str(),
+            )
     }
 
     /// Whether a word kept as `ShortAmbiguous` may be rewritten together with a confident
@@ -528,19 +575,28 @@ fn rider_targets(layout: LayoutId) -> &'static [&'static str] {
 /// checked against the Latin or Cyrillic gibberish it comes from: `yt` (не), `ns` (ти),
 /// `vb` (ми) and similar collide with common abbreviations, so they stay out.
 const SHORT_UKRAINIAN: &[&str] = &[
-    "що", "як", "бо", "так", "все", "але", "для", "тут", "він", "вже", "які", "хто",
+    "що", "як", "бо", "так", "все", "але", "для", "тут", "він", "вже", "які", "хто", "ні", "ще",
 ];
+
+/// Chat openers that outrank a rare English dictionary entry: `ot` (frequency 1276) is
+/// `ще`. Without this the first word of a one-word reply stays wrong.
+const OPENERS_OVER_RARE_ENTRY: &[&str] = &["ще"];
+
+/// Listed words whose US spelling (`ys`, `ot`) still reads as initials inside an English
+/// sentence. They convert at once only when they open a sentence or a message.
+const OPENERS_ONLY: &[&str] = &["ні", "ще"];
 const SHORT_ENGLISH: &[&str] = &[
     "is", "in", "on", "to", "at", "we", "me", "my", "so", "do", "go", "no", "up", "be", "he", "if",
     "or", "an", "as", "by", "ok", "hi", "it", "the", "and", "you", "for", "not", "are", "but",
     "was", "can", "how", "why", "yes", "its", "all", "get", "has", "had", "her", "him", "his",
     "our", "out", "one", "two", "now", "new", "who", "did", "let", "use", "way", "day", "too",
-    "any", "off", "yet", "got", "see", "she",
+    "any", "off", "yet", "got", "see", "she", "hey",
 ];
 
 // These lowercase initials are also plausible as two-letter Ukrainian words.
 // Keep them ambiguous; a following confident decision can still carry them.
-const SHORT_ENGLISH_ABBREVIATIONS: &[&str] = &["nf", "vb", "wt", "ys", "yt"];
+// `ys` (ні) is left out: it has no English reading and opens many replies.
+const SHORT_ENGLISH_ABBREVIATIONS: &[&str] = &["nf", "vb", "wt", "yt"];
 
 fn short_words(layout: LayoutId) -> &'static [&'static str] {
     match layout {
