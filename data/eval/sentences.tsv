@@ -14,12 +14,14 @@ ukrainian-pc	2	i, am waiting!
 ukrainian-pc	3	oh, i  am listening.
 ukrainian-pc	3	i  am, a teacher.
 ukrainian-pc	1	oh, absolutely!
-us	0	ys, please stay here.
-us	0	ys  watch the road.
 us	0	the ys team stayed.
 us	0	yt, watch it!
 us	0	write to the db team.
 ukrainian-pc	0	ру, будь ласка.
 ukrainian-pc	0	ще, не забудь!
-us	0	ys.
 ukrainian-pc	0	ш.
+# ys and ot open Ukrainian replies; inside an English sentence they stay.
+us	1	ні.
+us	1	ні, будь ласка.
+us	1	ще не готово.
+us	0	ask the ot team.

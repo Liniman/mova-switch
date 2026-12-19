@@ -170,6 +170,9 @@ pub struct Session {
     /// The contiguous ambiguous suffix in the layout in which it was typed.
     run: Vec<PendingWord>,
     sentence_layout: Option<LayoutId>,
+    /// The next word opens a sentence or a message: nothing has been typed since a reset
+    /// or a sentence end.
+    opening: bool,
     rider_policy: RiderPolicy,
 }
 
@@ -192,6 +195,7 @@ impl Session {
             state: State::Idle,
             run: Vec::new(),
             sentence_layout: None,
+            opening: true,
             rider_policy: RiderPolicy::default(),
         }
     }
@@ -242,6 +246,7 @@ impl Session {
             SessionEvent::Reset => {
                 self.run.clear();
                 self.sentence_layout = None;
+                self.opening = true;
                 self.state = State::Idle;
                 None
             }
@@ -351,6 +356,9 @@ impl Session {
                     }
                 }
                 self.run.clear();
+                if continues.is_none() {
+                    self.opening = true;
+                }
                 return None;
             }
         };
@@ -367,6 +375,7 @@ impl Session {
                 }
             }
         }
+        let opening = mem::replace(&mut self.opening, continues.is_none());
         if word.trailing_mark.is_some()
             && !self.exceptions.is_empty()
             && self
@@ -385,6 +394,21 @@ impl Session {
                 &self.exceptions,
                 prior,
             );
+            // `ys` (ні) and `ot` (ще) open replies. Inside an English sentence they stay
+            // ambiguous, so a following word can still carry them.
+            let verdict = match verdict {
+                Verdict::Switch { .. }
+                    if !opening
+                        && prior != Some(word.layout.alternate())
+                        && self.detector.is_opener_only(&word.strokes, word.layout) =>
+                {
+                    Verdict::Keep {
+                        confidence: Confidence::CERTAIN,
+                        reason: KeepReason::ShortAmbiguous,
+                    }
+                }
+                verdict => verdict,
+            };
             if retroactive && prior != Some(current_layout) {
                 if let Some(mark) = continues {
                     let pending = matches!(

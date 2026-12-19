@@ -564,10 +564,18 @@ mod tests {
     #[test]
     fn an_ambiguous_first_word_is_carried_by_the_second() {
         let mut typist = Typist::new(US);
-        typist.type_text(UA, "ні сьогодні ");
-        assert_eq!(typist.field.text, "ні сьогодні ");
+        typist.type_text(UA, "та сьогодні ");
+        assert_eq!(typist.field.text, "та сьогодні ");
         assert_eq!(typist.field.rewrites.len(), 1);
         assert_eq!(typist.field.rewrites[0].delete, 12);
+    }
+
+    #[test]
+    fn a_chat_opener_switches_at_once() {
+        let mut typist = Typist::new(US);
+        typist.type_text(UA, "ні ");
+        assert_eq!(typist.field.text, "ні ");
+        assert_eq!(typist.field.layout, UA);
     }
 
     #[test]
@@ -643,13 +651,13 @@ mod tests {
     #[test]
     fn enter_shortcuts_pointer_and_edits_close_the_word() {
         let mut typist = Typist::new(US);
-        typist.type_text(UA, "ні\n");
+        typist.type_text(UA, "та\n");
         typist.type_text(UA, "сьогодні ");
         assert_eq!(typist.field.text, "сьогодні ");
         assert_eq!(typist.field.rewrites[0].delete, 9);
 
         let mut typist = Typist::new(US);
-        typist.type_text(UA, "ні ");
+        typist.type_text(UA, "та ");
         typist.controller.handle(Event::Pointer, &mut typist.field);
         typist.type_text(UA, "сьогодні ");
         assert_eq!(typist.field.rewrites[0].delete, 9);
@@ -692,7 +700,7 @@ mod tests {
     #[test]
     fn a_pause_closes_the_retroactive_window() {
         let mut typist = Typist::new(US);
-        typist.type_text(UA, "ні ");
+        typist.type_text(UA, "та ");
         typist.clock += RUN_PAUSE;
         typist.type_text(UA, "сьогодні ");
         assert_eq!(typist.field.rewrites[0].delete, 9);

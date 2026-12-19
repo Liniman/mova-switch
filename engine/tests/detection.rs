@@ -132,7 +132,6 @@ fn correct_words_abbreviations_and_punctuated_words_stay() {
         (US, "pryvit"),
         (US, "yt"),
         (US, "ns"),
-        (US, "ys"),
         (US, "wt"),
         (US, "Oj"),
         (US, "GHBDSN"),
@@ -168,7 +167,6 @@ fn capitalized_openings_resolve_without_the_next_word() {
     for (layout, word) in [
         (US, "Lt"),
         (US, "Ye"),
-        (US, "Ot"),
         (US, "Db"),
         (US, "Ok"),
         (US, "No"),

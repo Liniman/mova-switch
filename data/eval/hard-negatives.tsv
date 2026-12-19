@@ -283,9 +283,7 @@ hard	short-abbreviations	us	no	plain	ns
 hard	short-abbreviations	us	no	plain	vb
 hard	short-abbreviations	us	no	plain	wt
 hard	short-abbreviations	us	no	plain	lt
-hard	short-abbreviations	us	no	plain	ot
 hard	short-abbreviations	us	no	plain	nf
-hard	short-abbreviations	us	no	plain	ys
 hard	short-abbreviations	us	no	plain	js
 hard	short-abbreviations	us	no	plain	ts
 hard	short-abbreviations	us	no	plain	py
@@ -328,3 +326,6 @@ hard	short-abbreviations	us	no	plain	nfc
 hard	short-abbreviations	us	no	plain	vpn
 hard	short-abbreviations	us	no	plain	pdf
 hard	short-abbreviations	us	no	plain	zip
+# Chat openers whose US spelling has no common English reading (ys, ot).
+hard	short-openers	ukrainian-pc	yes	plain	ні
+hard	short-openers	ukrainian-pc	yes	plain	ще

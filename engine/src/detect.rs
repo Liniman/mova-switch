@@ -416,10 +416,11 @@ impl Detector {
             && listed_target
             && written.chars().all(char::is_lowercase)
             && written_score.is_some_and(|score| {
-                score.rare_pair
-                    && score
-                        .frequency
-                        .is_some_and(|frequency| frequency <= RARE_SHORT_ENTRY_MAX_FREQUENCY)
+                score.frequency.is_some_and(|frequency| {
+                    (score.rare_pair && frequency <= RARE_SHORT_ENTRY_MAX_FREQUENCY)
+                        || (OPENERS_OVER_RARE_ENTRY.contains(&decoded)
+                            && frequency <= RARE_CONTEXT_ENTRY_MAX_FREQUENCY)
+                })
             });
         if common_here || (dictionary_word && !weak_entry) {
             return keep(Confidence::CERTAIN, KeepReason::KnownCurrent);
@@ -439,7 +440,7 @@ impl Detector {
                             && decoded.ngram - written.ngram >= SHORT_NGRAM_MARGIN
                     })
             });
-        if (listed_target && !dictionary_word)
+        if (listed_target && (!dictionary_word || weak_entry))
             || model_supports_switch
             || self.titlecase_opening(current, written, decoded, written_score)
         {
@@ -477,6 +478,18 @@ impl Detector {
                 .is_some_and(|score| {
                     score.frequency.is_some() && score.ngram >= SHORT_TARGET_MIN_NGRAM
                 })
+    }
+
+    /// Whether the word converts only when it opens a sentence or a message.
+    pub(crate) fn is_opener_only(&self, strokes: &[KeyStroke], current: LayoutId) -> bool {
+        current == LayoutId::Us
+            && OPENERS_ONLY.contains(
+                &LayoutId::UkrainianPc
+                    .layout()
+                    .render(strokes)
+                    .to_lowercase()
+                    .as_str(),
+            )
     }
 
     /// Whether a word kept as `ShortAmbiguous` may be rewritten together with a confident
@@ -562,8 +575,16 @@ fn rider_targets(layout: LayoutId) -> &'static [&'static str] {
 /// checked against the Latin or Cyrillic gibberish it comes from: `yt` (не), `ns` (ти),
 /// `vb` (ми) and similar collide with common abbreviations, so they stay out.
 const SHORT_UKRAINIAN: &[&str] = &[
-    "що", "як", "бо", "так", "все", "але", "для", "тут", "він", "вже", "які", "хто",
+    "що", "як", "бо", "так", "все", "але", "для", "тут", "він", "вже", "які", "хто", "ні", "ще",
 ];
+
+/// Chat openers that outrank a rare English dictionary entry: `ot` (frequency 1276) is
+/// `ще`. Without this the first word of a one-word reply stays wrong.
+const OPENERS_OVER_RARE_ENTRY: &[&str] = &["ще"];
+
+/// Listed words whose US spelling (`ys`, `ot`) still reads as initials inside an English
+/// sentence. They convert at once only when they open a sentence or a message.
+const OPENERS_ONLY: &[&str] = &["ні", "ще"];
 const SHORT_ENGLISH: &[&str] = &[
     "is", "in", "on", "to", "at", "we", "me", "my", "so", "do", "go", "no", "up", "be", "he", "if",
     "or", "an", "as", "by", "ok", "hi", "it", "the", "and", "you", "for", "not", "are", "but",
@@ -574,7 +595,8 @@ const SHORT_ENGLISH: &[&str] = &[
 
 // These lowercase initials are also plausible as two-letter Ukrainian words.
 // Keep them ambiguous; a following confident decision can still carry them.
-const SHORT_ENGLISH_ABBREVIATIONS: &[&str] = &["nf", "vb", "wt", "ys", "yt"];
+// `ys` (ні) is left out: it has no English reading and opens many replies.
+const SHORT_ENGLISH_ABBREVIATIONS: &[&str] = &["nf", "vb", "wt", "yt"];
 
 fn short_words(layout: LayoutId) -> &'static [&'static str] {
     match layout {
