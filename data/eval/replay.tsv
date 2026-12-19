@@ -21,6 +21,23 @@ uk-chat	both	дуже дякую
 uk-chat	both	ось і все
 uk-chat	both	про що мова
 uk-chat	both	під яким номером
+uk-chat	both	Привіт як справи
+uk-chat	both	Ні дякую
+uk-chat	both	Так звісно
+uk-chat	both	Добре домовились
+uk-chat	both	Зараз буду
+uk-chat	both	Дякую
+uk-chat	both	Ну що там
+uk-chat	both	Слухай а ти вільний
+uk-chat	both	Можеш подзвонити
+uk-chat	both	Вибач запізнююсь
+uk-chat	both	А що сталося
+uk-chat	both	Чекаю на тебе
+uk-chat	both	Де ти
+uk-chat	both	Ти вже вдома
+uk-chat	both	Хто це був
+uk-chat	both	Це вже інше
+uk-chat	both	Ні
 en-chat	both	ok see you soon
 en-chat	both	ok
 en-chat	both	yes that works
@@ -39,6 +56,19 @@ en-chat	both	help me out
 en-chat	both	sure I can
 en-chat	both	nice work
 en-chat	both	meet me outside
+en-chat	both	Hey are you around
+en-chat	both	Thanks a lot
+en-chat	both	Sure thing
+en-chat	both	No worries
+en-chat	both	Sounds good
+en-chat	both	Ok cool
+en-chat	both	What time works
+en-chat	both	Got it
+en-chat	both	Yes please
+en-chat	both	Can you send it
+en-chat	both	Hi there
+en-chat	both	We are late
+en-chat	both	Is it done
 mixed	us	quick question що робимо at noon
 mixed	ukrainian-pc	я на місці ok see you inside
 mixed	ukrainian-pc	я згоден the rest can wait
@@ -51,6 +81,10 @@ mixed	us	is that Петро чи Олена
 mixed	ukrainian-pc	це Марта from the support team
 mixed	us	send it to code:getUserId а потім на code:main
 mixed	ukrainian-pc	ось посилання url:https://example.org після зустрічі
+mixed	us	Привіт how are you
+mixed	ukrainian-pc	Ok домовились
+mixed	us	Дякую see you
+mixed	ukrainian-pc	Thanks дуже приємно
 names	us	Maya Noah Max Sasha Alex
 names	ukrainian-pc	Ірина Олег Оля Ігор Лев
 ambiguity	us	hi if oh as no see

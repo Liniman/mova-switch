@@ -21,6 +21,10 @@ struct Report {
     first_word_fixes: usize,
     correct_words: usize,
     false_conversions: usize,
+    /// Wrong-layout runs whose first word stayed unconverted, with the starting layout.
+    late: Vec<String>,
+    /// Words typed in the right layout that ended up converted.
+    false_words: Vec<String>,
 }
 
 #[derive(Default)]
@@ -71,6 +75,16 @@ fn main() {
         total.false_conversions += report.false_conversions;
     }
     print_report("all", &total);
+    if std::env::var_os("REPLAY_DETAILS").is_some() {
+        for (group, report) in &reports {
+            for line in &report.late {
+                println!("late first word [{group}] typed in {line}");
+            }
+            for line in &report.false_words {
+                println!("false conversion [{group}] intended {line}");
+            }
+        }
+    }
     timing.boundaries.sort_unstable();
     println!(
         "engine latency: {:.0} ns/keystroke mean ({} keys incl. boundaries, {} rounds); boundary p99 {:.2} us",
@@ -172,7 +186,18 @@ fn replay(
             assert_eq!(screen.len(), index + 1);
             active = switch_to;
             if let (Some(report), Some((from, target))) = (report.as_deref_mut(), pending) {
-                if active == target && screen[index] == word.text {
+                if active == target && same_text(&screen[index], word.text) {
+                    if index != from {
+                        report.late.push(format!(
+                            "{:?}: {}",
+                            words[from].layout.alternate(),
+                            words[from..=index]
+                                .iter()
+                                .map(|word| word.text)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ));
+                    }
                     report.switches.push(Some(index - from + 1));
                     report.first_word_fixes += usize::from(index == from);
                     pending = None;
@@ -181,13 +206,27 @@ fn replay(
         }
     }
     if let Some(report) = report {
-        if pending.is_some() {
+        if let Some((from, _)) = pending {
             report.switches.push(None);
+            report.late.push(format!(
+                "{:?}: {} (missed)",
+                words[from].layout.alternate(),
+                words[from..]
+                    .iter()
+                    .map(|word| word.text)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
         }
         for ((word, rendered), correct) in words.iter().zip(screen).zip(typed_correctly) {
             if correct {
                 report.correct_words += 1;
-                report.false_conversions += usize::from(word.text != rendered);
+                if !same_text(word.text, &rendered) {
+                    report.false_conversions += 1;
+                    report
+                        .false_words
+                        .push(format!("{:?}: {} -> {rendered}", word.layout, word.text));
+                }
             }
         }
     }
@@ -227,4 +266,10 @@ fn print_report(name: &str, report: &Report) {
         report.correct_words,
         100.0 * report.false_conversions as f64 / report.correct_words.max(1) as f64,
     );
+}
+
+/// The Ukrainian layout types the apostrophe as `ʼ`; the corpus spells it `'`.
+fn same_text(left: &str, right: &str) -> bool {
+    let normalize = |text: &str| text.replace(['ʼ', '’'], "'");
+    normalize(left) == normalize(right)
 }

@@ -355,13 +355,16 @@ impl Detector {
         if !is_active_punctuation {
             return matches!(verdict, Verdict::Switch { .. });
         }
+        // The dictionary misses common forms such as `чекаю` and `знаю`. A prefix that is
+        // only a rare entry (`чека`) is no evidence that the mark ends the word.
         self.may_ride(prefix, current, true)
             || (matches!(verdict, Verdict::Switch { .. })
                 && self
                     .model
                     .language(alternate)
                     .score(&alternate.layout().render(prefix))
-                    .is_some_and(|score| score.frequency.is_some()))
+                    .and_then(|score| score.frequency)
+                    .is_some_and(|frequency| frequency > RARE_SHORT_ENTRY_MAX_FREQUENCY))
     }
 
     /// Compute diagnostics on demand. The live decision path and this inspection use
@@ -436,13 +439,44 @@ impl Detector {
                             && decoded.ngram - written.ngram >= SHORT_NGRAM_MARGIN
                     })
             });
-        if (listed_target && !dictionary_word) || model_supports_switch {
+        if (listed_target && !dictionary_word)
+            || model_supports_switch
+            || self.titlecase_opening(current, written, decoded, written_score)
+        {
             return Verdict::Switch {
                 to: target,
                 confidence: Confidence::new(0.6),
             };
         }
         keep(Confidence::CERTAIN, KeepReason::ShortAmbiguous)
+    }
+
+    /// A capitalized two- or three-letter word with no dictionary entry, such as `Ys` for
+    /// `Ні` or `Wt` for `Це`, usually opens a message. The abbreviations these spellings
+    /// collide with are written in lowercase or in capitals (which stay protected), so the
+    /// capital resolves the opening word without waiting for the next one. Dictionary
+    /// entries such as `Oj` stay ambiguous.
+    fn titlecase_opening(
+        &self,
+        current: LayoutId,
+        written: &str,
+        decoded: &str,
+        written_score: Option<WordScore>,
+    ) -> bool {
+        let mut letters = written.chars();
+        let titlecase =
+            letters.next().is_some_and(char::is_uppercase) && letters.all(char::is_lowercase);
+        let target = current.alternate();
+        titlecase
+            && rider_targets(target).contains(&decoded)
+            && !written_score.is_some_and(|score| score.frequency.is_some())
+            && self
+                .model
+                .language(target)
+                .score(decoded)
+                .is_some_and(|score| {
+                    score.frequency.is_some() && score.ngram >= SHORT_TARGET_MIN_NGRAM
+                })
     }
 
     /// Whether a word kept as `ShortAmbiguous` may be rewritten together with a confident
@@ -535,7 +569,7 @@ const SHORT_ENGLISH: &[&str] = &[
     "or", "an", "as", "by", "ok", "hi", "it", "the", "and", "you", "for", "not", "are", "but",
     "was", "can", "how", "why", "yes", "its", "all", "get", "has", "had", "her", "him", "his",
     "our", "out", "one", "two", "now", "new", "who", "did", "let", "use", "way", "day", "too",
-    "any", "off", "yet", "got", "see", "she",
+    "any", "off", "yet", "got", "see", "she", "hey",
 ];
 
 // These lowercase initials are also plausible as two-letter Ukrainian words.

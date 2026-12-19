@@ -426,6 +426,28 @@ fn sentence_retro_limits_words_and_characters() {
     }
 }
 
+#[test]
+fn a_final_period_key_is_a_letter_when_the_prefix_is_only_a_rare_word() {
+    // `Xtrf.` is `Чекаю`. The dictionary lacks `чекаю`, and `чека` is a rare entry, so the
+    // period key must stay the letter ю instead of ending the sentence after `Чека`.
+    let mut session = Session::default();
+    type_word(&mut session, US, UA, "Чекаю");
+    let action = sentence_boundary(&mut session, US, Separator::Space);
+    assert_eq!(
+        rewrite(action),
+        Some((Span::WordAndBoundary, 5, "Чекаю".into(), UA, false))
+    );
+
+    // A common prefix still ends the sentence: `Ghbdsn.` is `Привіт.`
+    let mut session = Session::default();
+    type_word(&mut session, US, UA, "Привітю");
+    let action = sentence_boundary(&mut session, US, Separator::Space);
+    assert_eq!(
+        rewrite(action),
+        Some((Span::WordAndBoundary, 7, "Привіт.".into(), UA, false))
+    );
+}
+
 fn sentence_boundary(
     session: &mut Session,
     current_layout: LayoutId,

@@ -147,6 +147,41 @@ fn correct_words_abbreviations_and_punctuated_words_stay() {
     }
 }
 
+#[test]
+fn capitalized_openings_resolve_without_the_next_word() {
+    use LayoutId::{UkrainianPc as UA, Us as US};
+    // Typed in the other layout: `Ys`, `Wt`, `Nfr`, and `Рун`.
+    for (typed_on, intended, word) in [
+        (US, UA, "Ні"),
+        (US, UA, "Це"),
+        (US, UA, "Так"),
+        (UA, US, "hey"),
+        (UA, US, "Hey"),
+    ] {
+        assert!(
+            is_switch(typed_on, intended, word),
+            "{word} typed on {typed_on:?} should switch"
+        );
+    }
+    // Capitalized dictionary entries stay ambiguous until the next word, and so do words
+    // that are common in their own language.
+    for (layout, word) in [
+        (US, "Lt"),
+        (US, "Ye"),
+        (US, "Ot"),
+        (US, "Db"),
+        (US, "Ok"),
+        (US, "No"),
+        (UA, "Не"),
+        (UA, "Ти"),
+    ] {
+        assert!(
+            !is_switch(layout, layout, word),
+            "{word} on {layout:?} should stay"
+        );
+    }
+}
+
 fn is_switch(typed_on: LayoutId, intended: LayoutId, word: &str) -> bool {
     let strokes = intended.layout().keystrokes_for(word).unwrap();
     matches!(
