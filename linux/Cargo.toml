@@ -16,4 +16,5 @@ engine = { path = "../engine" }
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = "1"
 evdev = "0.13"
+libc = "0.2"
 serde_json = "1"

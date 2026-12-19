@@ -2,6 +2,7 @@
 //! and retypes words typed in the wrong layout through a uinput keyboard.
 
 pub mod controller;
+pub mod first_word;
 pub mod keymap;
 
 #[cfg(target_os = "linux")]

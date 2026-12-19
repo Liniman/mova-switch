@@ -20,12 +20,19 @@ fn main() -> std::process::ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("stats") => match daemon::stats() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("mova-switch: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         Some("--version") => {
             println!("mova-switch {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Some(_) => {
-            eprintln!("usage: mova-switch [run | check | --version]");
+            eprintln!("usage: mova-switch [run | check | stats | --version]");
             ExitCode::from(2)
         }
     }

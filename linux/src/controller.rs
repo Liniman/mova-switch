@@ -11,7 +11,10 @@ use engine::{
     TokenClass,
 };
 
-use crate::keymap::{self, *};
+use crate::{
+    first_word::{self, FirstWord, Fix, Rewritten, Tracker},
+    keymap::{self, *},
+};
 
 /// A lone tap of the undo key shorter than this undoes or converts.
 pub const UNDO_TAP_WINDOW: Duration = Duration::from_millis(300);
@@ -45,6 +48,8 @@ pub trait System {
     /// Switches the layout and replays the edit. Nothing is typed if the switch fails.
     fn rewrite(&mut self, keyboard: &str, rewrite: &Rewrite) -> Result<(), String>;
     fn exceptions_changed(&mut self, exceptions: &ExceptionSet);
+    /// The first word of a message got its final outcome.
+    fn first_word(&mut self, _word: &FirstWord) {}
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,6 +104,7 @@ pub struct Controller {
     /// Separators typed after the last finished word, as they appear in the document.
     trailing: String,
     last_key: Option<Instant>,
+    first_word: Tracker,
     log: Box<dyn FnMut(&str) + Send>,
 }
 
@@ -116,6 +122,7 @@ impl Controller {
             word_len: 0,
             trailing: String::new(),
             last_key: None,
+            first_word: Tracker::started(),
             log: Box::new(|_| {}),
         }
     }
@@ -131,7 +138,14 @@ impl Controller {
 
     pub fn handle(&mut self, event: Event<'_>, system: &mut dyn System) {
         match event {
-            Event::Pointer | Event::Focus => self.reset(),
+            Event::Pointer => {
+                self.first_word.caret_moved();
+                self.reset();
+            }
+            Event::Focus => {
+                self.start_message(Instant::now(), system);
+                self.reset();
+            }
             Event::Key {
                 code,
                 value,
@@ -158,6 +172,7 @@ impl Controller {
         }
         if !self.modifiers.is_empty() {
             // A shortcut. It may move the caret, select, or paste.
+            self.first_word.run_broken();
             self.reset();
             return;
         }
@@ -166,30 +181,47 @@ impl Controller {
             self.reset();
             return;
         }
-        if self.word_len == 0
-            && self
-                .last_key
-                .is_some_and(|last| time.saturating_duration_since(last) > RUN_PAUSE)
-        {
+        let pause = self
+            .last_key
+            .map(|last| time.saturating_duration_since(last));
+        if pause.is_some_and(|pause| pause > first_word::MESSAGE_PAUSE) {
+            self.start_message(time, system);
+            self.reset();
+        } else if self.word_len == 0 && pause.is_some_and(|pause| pause > RUN_PAUSE) {
+            self.first_word.run_broken();
             self.reset();
         }
         self.last_key = Some(time);
         if keyboard != self.keyboard {
+            self.first_word.run_broken();
             self.reset();
             self.keyboard = keyboard.to_owned();
         }
 
         match code {
             KEY_SPACE => self.boundary(' ', Separator::Space, policy, system),
-            KEY_BACKSPACE if self.word_len > 0 => {
-                self.word_len -= 1;
-                self.session.handle(SessionEvent::Edit);
+            KEY_BACKSPACE => {
+                self.first_word.backspace(time);
+                if self.word_len > 0 {
+                    self.word_len -= 1;
+                    self.session.handle(SessionEvent::Edit);
+                } else {
+                    self.first_word.run_broken();
+                    self.reset();
+                }
+            }
+            KEY_ENTER | KEY_KPENTER => {
+                // Enter sends the message before the daemon sees it.
+                self.start_message(time, system);
+                self.reset();
             }
             _ => match keymap::physical_key(code) {
-                Some(key) => self.on_character_key(key, policy, system),
-                // Enter sends the message and Tab moves the focus before the daemon sees
-                // them. Arrows, Delete and the rest move the caret or edit.
-                None => self.reset(),
+                Some(key) => self.on_character_key(key, policy, time, system),
+                // Tab moves the focus. Arrows, Delete and the rest move the caret or edit.
+                None => {
+                    self.first_word.caret_moved();
+                    self.reset();
+                }
             },
         }
     }
@@ -237,6 +269,7 @@ impl Controller {
                     self.undo_tap = None;
                     if modifier || (shift_bit != 0 && others_held) {
                         // A shortcut or a layout toggle such as Alt+Shift starts.
+                        self.first_word.run_broken();
                         self.reset();
                     }
                 }
@@ -264,13 +297,16 @@ impl Controller {
         &mut self,
         key: engine::PhysicalKey,
         policy: TypingPolicy,
+        time: Instant,
         system: &mut dyn System,
     ) {
         let Some(layout) = system.layout(&self.keyboard) else {
+            self.first_word.run_broken();
             self.reset();
             return;
         };
         if self.word_len > 0 && self.word_layout != Some(layout) {
+            self.first_word.run_broken();
             self.reset();
         }
         let stroke = keymap::stroke(key, self.shift != 0, self.caps_lock, layout);
@@ -291,6 +327,8 @@ impl Controller {
         }
         self.word_len += 1;
         self.word_layout = Some(layout);
+        self.first_word
+            .word_key(layout, stroke, policy == TypingPolicy::Automatic, time);
         self.session.handle(SessionEvent::Key {
             stroke,
             current_layout: layout,
@@ -310,6 +348,7 @@ impl Controller {
         };
         let word_typed = self.word_len > 0;
         if word_typed && self.word_layout != Some(layout) {
+            self.first_word.run_broken();
             self.reset();
             return;
         }
@@ -333,8 +372,9 @@ impl Controller {
             self.trailing.clear();
         }
         self.trailing.push(glyph);
+        self.first_word.boundary(word_typed);
         if let Some(action) = action {
-            self.perform(action, system);
+            self.perform(action, Fix::Automatic, system);
         }
     }
 
@@ -343,19 +383,23 @@ impl Controller {
             return;
         }
         let action = match self.session.handle(SessionEvent::Undo) {
-            Some(action) => Some(action),
-            None => self.session.handle(SessionEvent::Convert),
+            Some(action) => Some((action, Fix::Undo)),
+            None => self
+                .session
+                .handle(SessionEvent::Convert)
+                .map(|action| (action, Fix::Convert)),
         };
-        if let Some(action) = action {
-            self.perform(action, system);
+        if let Some((action, fix)) = action {
+            self.perform(action, fix, system);
         }
     }
 
-    fn perform(&mut self, action: Action, system: &mut dyn System) {
+    fn perform(&mut self, action: Action, fix: Fix, system: &mut dyn System) {
         let Action::Rewrite {
             span,
             delete_chars,
             insert_text,
+            riders,
             switch_to,
             learned_exception,
             ..
@@ -376,6 +420,14 @@ impl Controller {
         };
         match system.rewrite(&self.keyboard, &rewrite) {
             Ok(()) => {
+                self.first_word.rewritten(Rewritten {
+                    fix,
+                    current_word: span == Span::CurrentWord,
+                    riders,
+                    from: rewrite.from,
+                    deleted: rewrite.delete,
+                    inserted: rewrite.insert.chars().count(),
+                });
                 if span == Span::CurrentWord {
                     self.word_layout = Some(switch_to);
                 }
@@ -385,8 +437,15 @@ impl Controller {
             }
             Err(error) => {
                 (self.log)(&format!("rewrite skipped: {error}"));
+                self.first_word.run_broken();
                 self.reset();
             }
+        }
+    }
+
+    fn start_message(&mut self, now: Instant, system: &mut dyn System) {
+        if let Some(word) = self.first_word.start_message(now) {
+            system.first_word(&word);
         }
     }
 
@@ -414,6 +473,7 @@ mod tests {
         fail_switch: bool,
         rewrites: Vec<Rewrite>,
         saved: usize,
+        first_words: Vec<(first_word::Outcome, String)>,
     }
 
     impl Field {
@@ -425,6 +485,7 @@ mod tests {
                 fail_switch: false,
                 rewrites: Vec::new(),
                 saved: 0,
+                first_words: Vec::new(),
             }
         }
     }
@@ -460,6 +521,10 @@ mod tests {
         fn exceptions_changed(&mut self, _exceptions: &ExceptionSet) {
             self.saved += 1;
         }
+
+        fn first_word(&mut self, word: &FirstWord) {
+            self.first_words.push((word.outcome, word.typed()));
+        }
     }
 
     struct Typist {
@@ -493,6 +558,27 @@ mod tests {
         fn tap(&mut self, code: u16) {
             self.press(code, 1);
             self.press(code, 0);
+        }
+
+        fn erase(&mut self, characters: usize) {
+            for _ in 0..characters {
+                self.field.text.pop();
+                self.tap(KEY_BACKSPACE);
+            }
+        }
+
+        /// The user's own layout shortcut, Alt+Shift.
+        fn toggle_layout(&mut self) {
+            self.press(KEY_LEFTALT, 1);
+            self.tap(KEY_LEFTSHIFT);
+            self.press(KEY_LEFTALT, 0);
+            self.field.layout = self.field.layout.alternate();
+        }
+
+        /// Sends the message and returns the recorded first-word outcomes.
+        fn send(&mut self) -> Vec<(first_word::Outcome, String)> {
+            self.type_text(US, "\n");
+            std::mem::take(&mut self.field.first_words)
         }
 
         /// Types `text` as the keys that produce it in `intended`, whatever layout is active.
@@ -715,5 +801,139 @@ mod tests {
         );
         assert_eq!(UndoKey::parse("none"), Some(UndoKey::Disabled));
         assert_eq!(UndoKey::parse("f13"), None);
+    }
+
+    mod first_words {
+        use super::*;
+        use crate::first_word::Outcome::*;
+
+        // Ways the counter could lie, each pinned below:
+        // - a word fixed at its own Space is not counted as fixed at once;
+        // - a word carried by the second word is counted as fixed at once or as missed;
+        // - a first word left alone while a later word in the same layout converts is "kept";
+        // - an undo of the fix, or the undo key converting the word, is counted as a fix;
+        // - erasing the word and retyping it in the other layout is not seen, or is seen
+        //   after the retype window, or when the retype is in the same layout;
+        // - a correct English word is counted as a miss;
+        // - a message typed where words are not converted automatically is counted;
+        // - nothing is recorded when the message ends by a focus change or a long pause.
+
+        #[test]
+        fn a_word_fixed_at_its_own_space_is_fixed_immediately() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "привіт як справи ");
+            assert_eq!(typist.send(), [(FixedImmediately, "ghbdsn".into())]);
+        }
+
+        #[test]
+        fn a_word_carried_by_the_second_is_fixed_with_the_next_word() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "та сьогодні ");
+            assert_eq!(typist.send(), [(FixedWithNextWord, "nf".into())]);
+        }
+
+        #[test]
+        fn a_first_word_left_behind_by_a_pause_is_not_fixed() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "та ");
+            typist.clock += RUN_PAUSE;
+            typist.type_text(UA, "сьогодні ");
+            assert_eq!(typist.field.text, "nf сьогодні ");
+            assert_eq!(typist.send(), [(NotFixed, "nf".into())]);
+        }
+
+        #[test]
+        fn english_stays_kept() {
+            let mut typist = Typist::new(US);
+            typist.type_text(US, "hello there ");
+            assert_eq!(typist.send(), [(Kept, "hello".into())]);
+        }
+
+        #[test]
+        fn undoing_the_fix_counts_as_undone() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "привіт ");
+            typist.tap(KEY_RIGHTALT);
+            assert_eq!(typist.field.text, "ghbdsn ");
+            assert_eq!(typist.send(), [(UndoneByUser, "ghbdsn".into())]);
+        }
+
+        #[test]
+        fn the_undo_key_converting_the_word_counts_as_a_miss() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "та");
+            typist.tap(KEY_RIGHTALT);
+            assert_eq!(typist.field.text, "та");
+            assert_eq!(typist.send(), [(ConvertedByUndoKey, "nf".into())]);
+        }
+
+        #[test]
+        fn erasing_and_retyping_in_the_other_layout_counts_as_retyped() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "та ");
+            typist.erase(3);
+            typist.toggle_layout();
+            typist.type_text(UA, "та сьогодні ");
+            assert_eq!(typist.field.text, "та сьогодні ");
+            assert_eq!(typist.send(), [(RetypedByUser, "nf".into())]);
+        }
+
+        #[test]
+        fn a_retype_after_enter_still_counts() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "та");
+            typist.erase(2);
+            assert!(typist.send().is_empty());
+            typist.toggle_layout();
+            typist.type_text(UA, "та ");
+            assert_eq!(typist.send(), [(RetypedByUser, "nf".into())]);
+        }
+
+        #[test]
+        fn a_slow_or_same_layout_retype_is_a_new_first_word() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "та ");
+            typist.erase(3);
+            typist.clock += first_word::RETYPE_WINDOW;
+            typist.toggle_layout();
+            typist.type_text(UA, "так ");
+            assert_eq!(typist.send(), [(Kept, "так".into())]);
+
+            let mut typist = Typist::new(US);
+            typist.type_text(US, "teh");
+            typist.erase(3);
+            typist.type_text(US, "the end ");
+            assert_eq!(typist.send(), [(Kept, "the".into())]);
+        }
+
+        #[test]
+        fn manual_windows_are_not_counted() {
+            let mut typist = Typist::new(US);
+            typist.field.policy = TypingPolicy::Manual;
+            typist.type_text(UA, "привіт ");
+            assert!(typist.send().is_empty());
+        }
+
+        #[test]
+        fn focus_changes_and_long_pauses_end_the_message() {
+            let mut typist = Typist::new(US);
+            typist.type_text(UA, "привіт ");
+            typist.controller.handle(Event::Focus, &mut typist.field);
+            assert_eq!(typist.field.first_words.len(), 1);
+
+            typist.toggle_layout();
+            typist.type_text(US, "ok ");
+            typist.clock += first_word::MESSAGE_PAUSE;
+            typist.type_text(US, "then ");
+            assert_eq!(typist.field.first_words[1], (Kept, "ok".into()));
+            assert_eq!(
+                typist.send(),
+                [
+                    (FixedImmediately, "ghbdsn".into()),
+                    (Kept, "ok".into()),
+                    (Kept, "then".into())
+                ]
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::{
     env,
     sync::mpsc::{self, Sender},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{bail, Context, Result};
@@ -13,10 +13,11 @@ use engine::{Detector, ExceptionSet, LayoutId, Session};
 
 use crate::{
     controller::{Controller, Event, Rewrite, System, TypingPolicy, UndoKey},
+    first_word::{FirstWord, Outcome},
     hyprland::{self, HyprEvent, Hyprland, VIRTUAL_KEYBOARD},
     injection::{self, UinputKeyboard},
     input, keymap,
-    state::ExceptionStore,
+    state::{self, ExceptionStore, FirstWordStats, MissedWordLog},
 };
 
 pub enum Message {
@@ -39,6 +40,14 @@ struct Config {
     undo_key: UndoKey,
     key_delay: Duration,
     dry_run: bool,
+    /// Count first-word outcomes (`MOVA_STATS=0` turns it off).
+    stats: bool,
+    /// Also keep missed first words (`MOVA_LOG_WORDS=1`).
+    log_words: bool,
+}
+
+fn flag(name: &str) -> Option<bool> {
+    env::var_os(name).map(|value| value != "0" && !value.is_empty())
 }
 
 impl Config {
@@ -60,7 +69,9 @@ impl Config {
         Ok(Self {
             undo_key,
             key_delay,
-            dry_run: env::var_os("MOVA_DRY_RUN").is_some_and(|value| value != "0"),
+            dry_run: flag("MOVA_DRY_RUN").unwrap_or(false),
+            stats: flag("MOVA_STATS").unwrap_or(true),
+            log_words: flag("MOVA_LOG_WORDS").unwrap_or(false),
         })
     }
 }
@@ -75,6 +86,8 @@ struct LinuxSystem {
     keyboard: UinputKeyboard,
     store: ExceptionStore,
     dry_run: bool,
+    stats: Option<FirstWordStats>,
+    missed_words: Option<MissedWordLog>,
 }
 
 impl LinuxSystem {
@@ -151,6 +164,25 @@ impl System for LinuxSystem {
             log(&format!("save learned exception: {error:#}"));
         }
     }
+
+    fn first_word(&mut self, word: &FirstWord) {
+        let Some(stats) = &mut self.stats else {
+            return;
+        };
+        let date = state::local_date(SystemTime::now());
+        if let Err(error) = stats.record(&date, word.outcome) {
+            log(&format!("save first-word counts: {error:#}"));
+        }
+        if let Some(missed) = self
+            .missed_words
+            .as_ref()
+            .filter(|_| word.outcome.is_miss())
+        {
+            if let Err(error) = missed.append(&date, word) {
+                log(&format!("save missed word: {error:#}"));
+            }
+        }
+    }
 }
 
 fn spawn_event_listener(hyprland: Hyprland, tx: Sender<Message>) {
@@ -199,6 +231,16 @@ pub fn run() -> Result<()> {
         keyboard,
         store,
         dry_run: config.dry_run,
+        stats: if config.stats {
+            Some(FirstWordStats::discover()?)
+        } else {
+            None
+        },
+        missed_words: if config.stats && config.log_words {
+            Some(MissedWordLog::discover()?)
+        } else {
+            None
+        },
     };
     system.refresh()?;
     let mut controller = Controller::new(
@@ -214,9 +256,14 @@ pub fn run() -> Result<()> {
     }
     spawn_event_listener(hyprland, tx);
     log(&format!(
-        "active; observing {} physical input device(s) without grabbing{}",
+        "active; observing {} physical input device(s) without grabbing{}{}",
         devices.len(),
-        if config.dry_run { " (dry run)" } else { "" }
+        if config.dry_run { " (dry run)" } else { "" },
+        match (config.stats, config.log_words) {
+            (false, _) => "; first-word counts off",
+            (true, false) => "; counting first words",
+            (true, true) => "; counting first words and keeping missed ones",
+        }
     ));
 
     for message in rx {
@@ -313,4 +360,71 @@ pub fn check() -> Result<bool> {
         store.load()?.len()
     );
     Ok(healthy)
+}
+
+/// `mova-switch stats`: first-word outcomes for the last seven days.
+pub fn stats() -> Result<()> {
+    let stats = FirstWordStats::discover()?;
+    let days = stats.recent(SystemTime::now(), 7);
+    let labels = [
+        "fixed now",
+        "next word",
+        "later",
+        "not fixed",
+        "undone",
+        "retyped",
+        "undo key",
+        "kept",
+    ];
+    println!(
+        "First word of each message, last 7 days ({})",
+        stats.path().display()
+    );
+    print!("{:<10}", "date");
+    for label in labels {
+        print!("  {label:>9}");
+    }
+    println!("  {:>7}", "missed");
+    let mut total = [0u64; Outcome::ALL.len()];
+    let row = |name: &str, counts: &[u64; Outcome::ALL.len()]| {
+        print!("{name:<10}");
+        for count in counts {
+            print!("  {count:>9}");
+        }
+        println!("  {:>7}", miss_share(counts));
+    };
+    for (date, counts) in &days {
+        for (sum, count) in total.iter_mut().zip(counts) {
+            *sum += count;
+        }
+        row(date, counts);
+    }
+    row("7 days", &total);
+    println!(
+        "missed = (not fixed + undone + retyped + undo key) / every first word except kept.\n\
+         not fixed: a later word in the same layout converted but the first did not; a mixed\n\
+         English-then-Ukrainian message also lands here. kept: nothing hinted at a wrong layout."
+    );
+    let missed = MissedWordLog::discover()?;
+    if missed.path().exists() {
+        println!(
+            "missed words (MOVA_LOG_WORDS=1): {}",
+            missed.path().display()
+        );
+    }
+    Ok(())
+}
+
+fn miss_share(counts: &[u64; Outcome::ALL.len()]) -> String {
+    let missed: u64 = Outcome::ALL
+        .iter()
+        .filter(|outcome| outcome.is_miss())
+        .map(|outcome| counts[outcome.index()])
+        .sum();
+    let judged: u64 = counts.iter().sum::<u64>() - counts[Outcome::Kept.index()];
+    if judged == 0 {
+        "-".into()
+    } else {
+        format!("{:.0}%", missed as f64 * 100.0 / judged as f64)
+    }
 }
