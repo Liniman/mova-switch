@@ -20,6 +20,8 @@ Run the same line to update. The installer opens **Privacy & Security > Accessib
 
 With Homebrew, run `brew install --HEAD liniman/tap/mova-switch`, then `mova-switch-install`. To build from a clone instead, install the Xcode Command Line Tools and [Rust](https://rustup.rs), then run `mac/install.sh`.
 
+On Linux with Hyprland, build the `mova-switch` daemon instead; see [linux/README.md](linux/README.md).
+
 To remove the app, run `curl -fsSL https://raw.githubusercontent.com/Liniman/mova-switch/main/uninstall.sh | sh`.
 
 ## Use

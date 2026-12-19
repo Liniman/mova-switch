@@ -1,0 +1,25 @@
+[Unit]
+Description=MovaSwitch US/Ukrainian keyboard layout fixer
+Documentation=https://github.com/Liniman/mova-switch
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/mova-switch
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+StateDirectory=mova-switch
+StateDirectoryMode=0700
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target
