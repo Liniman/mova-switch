@@ -461,7 +461,9 @@ impl Session {
         }
     }
 
-    pub(crate) fn punctuation_is_separator(&self, layout: LayoutId, stroke: KeyStroke) -> bool {
+    /// Whether a punctuation key ends the word being typed, or is a letter of it in the other
+    /// layout (`,` is `б`, `.` is `ю`).
+    pub fn punctuation_is_separator(&self, layout: LayoutId, stroke: KeyStroke) -> bool {
         let State::Typing(word) = &self.state else {
             return false;
         };

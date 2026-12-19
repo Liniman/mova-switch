@@ -1,0 +1,19 @@
+[package]
+name = "mova-switch-linux"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "MovaSwitch for Hyprland on Linux: fixes words typed in the wrong US/Ukrainian layout"
+
+[[bin]]
+name = "mova-switch"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1"
+evdev = "0.13"
+serde_json = "1"
