@@ -35,15 +35,22 @@ Ukrainian ↔ English, on the Apple **Ukrainian – PC** and **U.S.** layouts. N
 
 ## Privacy
 
-- MovaSwitch makes no network connections.
-- It keeps the current word in memory and saves only your never-convert list. It does not log what you type.
-- It does nothing in password fields.
+- MovaSwitch makes no network connections. By default, the never-convert list is the only typed text it saves.
+- Switching pauses while macOS Secure Input is on. The Learning Log also skips password controls reported by Accessibility, unrecognized controls, and apps that default to manual-only mode.
+- **Learning Log** is off by default. You can turn it on in the menu to save individual decision words, both layout decodings, scores, the app’s bundle ID, and timestamps. It records automatic conversions, Right Option feedback, late repairs, and kept words the dictionary recognizes. It can contain words from your messages and documents.
+- With logging enabled, the app keeps up to two 1 MiB JSONL files under `~/Library/Application Support/MovaSwitch/`. **Clear Learning Log** deletes both.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
+## Learning report
+
+From a checkout, run `./mova-switch-report` to count local failures, or pass it JSONL file paths to count a saved sample. Add `--send-to-jev` to classify them with the separate `jev` CLI from TypeSafe AI. That sends failure words, decodings, layout and scores to TypeSafe AI. Bundle IDs and timestamps stay on the machine. Supply the credential through `TYPESAFE_API_KEY` or set `MOVA_JEV_OP_REF` to a 1Password reference. The reporter reads a reference once per run.
+
+The report shows counts and examples by class. Classifications below 0.65 confidence go into `needs-review`. Use representative synthetic examples from the classes to extend `data/eval/replay.tsv`, then run the replay. Keep personal log files and words from them outside the public repository.
+
 ## Accuracy
 
-On held-out words, MovaSwitch wrongly rewrites 0.03% of correct words and catches 98% of wrong-layout words of four letters or more. To reproduce the numbers, run `cargo run --release -p engine --bin eval`.
+On held-out words, MovaSwitch wrongly rewrites 0.03% of correct words and catches 98% of wrong-layout words of four letters or more. To reproduce the numbers, run `cargo run --release -p engine --bin eval`. Run `cargo run --release -p engine --bin replay` for first-word fixes and time to switch during short chat and mixed-language typing.
 
 ## Plans
 

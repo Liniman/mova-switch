@@ -34,4 +34,4 @@ The implementation studied xneur's dictionary and impossible n-gram ordering. It
 
 ## Phrase corpus
 
-`eval/phrases.tsv` was written for this project and is distributed under the repository's own license. It quotes no outside text. The phrase eval also chains the held-out words above into six-word phrases at run time and reads the short words of `model-shipped.tsv`; neither adds data to the repository.
+`eval/phrases.tsv` and `eval/replay.tsv` contain original examples distributed under the repository's MIT license. The phrase eval also chains the held-out words above into six-word phrases at run time and reads the short words of `model-shipped.tsv`; neither adds data to the repository.

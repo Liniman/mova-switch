@@ -51,6 +51,8 @@ final class EventTapController {
 		let boundary: CapturedKey
 		/// The short words, each with its Space, that the rewrite of this word carried along.
 		var carried: [CapturedKey] = []
+		var learning: LearningWord?
+		var automaticRewriteID: UUID?
 	}
 
 	private enum KeyRole {
@@ -88,6 +90,8 @@ final class EventTapController {
 
 	var onRewrite: ((RewriteAction) -> Void)?
 	var onTapStateChange: (() -> Void)?
+	var learningBundleID: (() -> String?)?
+	var onLearningEvent: ((LearningEvent) -> Void)?
 
 	static let optionTapWindow: TimeInterval = 0.3
 	/// A longer pause between words drops undecided short words: the user may have looked
@@ -260,7 +264,16 @@ final class EventTapController {
 		if let action = undo.action {
 			if performCoreAction(action) {
 				// The run is back as typed. A further convert reaches only the long word.
+				if let learning = finished?.learning, let rewriteID = finished?.automaticRewriteID,
+				   learningBundleID?() == learning.appBundleId {
+					onLearningEvent?(LearningEvent(
+						kind: .falsePositive, word: learning, layoutBefore: action.switchTo.other,
+						layoutAfter: action.switchTo, rewriteId: rewriteID
+					))
+				}
 				finished?.carried = []
+				finished?.learning = nil
+				finished?.automaticRewriteID = nil
 			}
 			return
 		}
@@ -269,10 +282,18 @@ final class EventTapController {
 			onRewrite?(action)
 			return
 		}
+		let currentLearning = wordLayout.flatMap { learningWord(for: word, layout: $0) }
 		let conversion = core.handle(.convert)
 		keepUndecided(conversion.undecidedWords)
-		guard let action = conversion.action else { return }
-		performCoreAction(action)
+		guard let action = conversion.action, performCoreAction(action) else { return }
+		let learning = action.span == .wordAndBoundary ? finished?.learning : currentLearning
+		guard let learning, learning.diagnostics.verdict != "switch",
+			  finished?.automaticRewriteID == nil,
+			  learningBundleID?() == learning.appBundleId else { return }
+		onLearningEvent?(LearningEvent(
+			kind: .miss, word: learning, layoutBefore: action.switchTo.other, layoutAfter: action.switchTo
+		))
+		finished?.learning = nil
 	}
 
 	@discardableResult
@@ -342,11 +363,17 @@ final class EventTapController {
 
 		case .boundary:
 			let typed = word
+			let learning = learningWord(for: typed, layout: layout)
 			word.removeAll()
 			wordLayout = nil
-			finished = typed.isEmpty ? nil : FinishedWord(keys: typed, boundary: key)
+			finished = typed.isEmpty ? nil : FinishedWord(keys: typed, boundary: key, learning: learning)
 			let outcome = core.handle(.boundary(layout: layout, automatic: policy == .automatic, isSpace: keyCode == 49))
 			guard let action = outcome.action else {
+				if let learning, learning.diagnostics.verdict == "known_current" {
+					onLearningEvent?(LearningEvent(
+						kind: .leftAlone, word: learning, layoutBefore: layout, layoutAfter: layout
+					))
+				}
 				if let finished { undecided.append(finished) }
 				keepUndecided(outcome.undecidedWords)
 				if keyCode == 48 { reset() }
@@ -356,16 +383,50 @@ final class EventTapController {
 				reset()
 				return true
 			}
-			let carried = undecided.suffix(action.riderCount).flatMap { $0.keys + [$0.boundary] }
+			let riders = undecided.suffix(action.riderCount)
+			let carried = riders.flatMap { $0.keys + [$0.boundary] }
 			undecided.removeAll()
-			finished = FinishedWord(keys: typed, boundary: key, carried: carried)
+			finished = FinishedWord(keys: typed, boundary: key, carried: carried, learning: learning)
 			guard perform(action, keys: carried + typed, boundary: key, boundaryInDocument: false) else {
 				return true
+			}
+			if let learning {
+				let rewriteID = UUID()
+				finished?.automaticRewriteID = rewriteID
+				onLearningEvent?(LearningEvent(
+					kind: .autoConverted, word: learning, layoutBefore: layout, layoutAfter: action.switchTo,
+					rewriteId: rewriteID, wordsUntilSwitch: 1
+				))
+				for (index, rider) in riders.enumerated() {
+					guard let earlier = rider.learning, earlier.appBundleId == learning.appBundleId else { continue }
+					onLearningEvent?(LearningEvent(
+						kind: .convertedLate, word: earlier, layoutBefore: layout, layoutAfter: action.switchTo,
+						rewriteId: rewriteID, wordsUntilSwitch: action.riderCount - index + 1
+					))
+				}
 			}
 			suppressedKeyUps.insert(keyCode)
 			if keyCode == 48 { reset() }
 			return false
 		}
+	}
+
+	private func learningWord(for keys: [CapturedKey], layout: SupportedLayout) -> LearningWord? {
+		guard !keys.isEmpty, onLearningEvent != nil,
+			  let bundleID = learningBundleID?(),
+			  let diagnostics = core.diagnostics(for: layout) else { return nil }
+		let strokes = keys.map { key in
+			PhysicalKeyStroke(
+				keyCode: key.keyCode, shifted: key.flags.contains(.maskShift) != key.flags.contains(.maskAlphaShift),
+				layout: layout
+			)
+		}
+		guard let us = translator.text(for: strokes, using: .us),
+			  let ukrainian = translator.text(for: strokes, using: .ukrainianPC) else { return nil }
+		return LearningWord(
+			asTyped: layout == .us ? us : ukrainian, us: us, ukrainianPc: ukrainian,
+			layoutAsTyped: layout, appBundleId: bundleID, diagnostics: diagnostics
+		)
 	}
 
 	/// Keeps the newest `count` finished words, the ones the core may still carry. A count
