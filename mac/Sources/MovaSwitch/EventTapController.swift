@@ -44,12 +44,16 @@ final class EventTapController {
 	private struct CapturedKey {
 		let keyCode: CGKeyCode
 		let flags: CGEventFlags
+
+		var shifted: Bool { flags.contains(.maskShift) != flags.contains(.maskAlphaShift) }
 	}
 
 	private struct FinishedWord {
 		let keys: [CapturedKey]
 		let boundary: CapturedKey
-		/// The short words, each with its Space, that the rewrite of this word carried along.
+		let boundaryGlyph: Character?
+		var extraSeparators: [CapturedKey] = []
+		/// The short words and literal separators that the rewrite carried along.
 		var carried: [CapturedKey] = []
 		var learning: LearningWord?
 		var automaticRewriteID: UUID?
@@ -57,7 +61,7 @@ final class EventTapController {
 
 	private enum KeyRole {
 		case word(shifted: Bool)
-		case boundary
+		case boundary(Character?)
 		case edit
 		case staleBuffer
 	}
@@ -76,9 +80,11 @@ final class EventTapController {
 	private var word: [CapturedKey] = []
 	private var wordLayout: SupportedLayout?
 	private var finished: FinishedWord?
-	/// The finished short words the core may still carry, newest last. At most three, in
+	/// The finished short words the core may still carry, newest last. At most four, in
 	/// memory only, and the core decides how many: see `keepUndecided`.
 	private var undecided: [FinishedWord] = []
+	private var pendingCaret: TextCursor?
+	private var undoCaret: TextCursor?
 	private var lastKeyDownAt: TimeInterval?
 	private var suppressedKeyUps: Set<CGKeyCode> = []
 	private var optionTapStart: TimeInterval?
@@ -90,12 +96,12 @@ final class EventTapController {
 
 	var onRewrite: ((RewriteAction) -> Void)?
 	var onTapStateChange: (() -> Void)?
+	var inspectCaret: (() -> TextCursor?)?
 	var learningBundleID: (() -> String?)?
 	var onLearningEvent: ((LearningEvent) -> Void)?
 
 	static let optionTapWindow: TimeInterval = 0.3
-	/// A longer pause between words drops undecided short words: the user may have looked
-	/// away or moved the caret in a way the tap cannot see, and the next word starts afresh.
+	/// Fallback for a shell without caret tracking.
 	static let runPause: TimeInterval = 2.0
 	private static let modifierMask: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
 
@@ -179,6 +185,8 @@ final class EventTapController {
 		wordLayout = nil
 		finished = nil
 		undecided.removeAll()
+		pendingCaret = nil
+		undoCaret = nil
 		suppressedKeyUps.removeAll()
 		optionTapStart = nil
 		_ = core.handle(.reset)
@@ -259,6 +267,11 @@ final class EventTapController {
 	}
 
 	private func undoOrConvert() {
+		if let inspectCaret, let finished, !finished.carried.isEmpty,
+		   undoCaret?.matches(inspectCaret()) != true {
+			reset()
+			return
+		}
 		let undo = core.handle(.undo)
 		keepUndecided(undo.undecidedWords)
 		if let action = undo.action {
@@ -272,6 +285,7 @@ final class EventTapController {
 					))
 				}
 				finished?.carried = []
+				undoCaret = nil
 				finished?.learning = nil
 				finished?.automaticRewriteID = nil
 			}
@@ -309,7 +323,10 @@ final class EventTapController {
 				return false
 			}
 			let keys = action.riderCount > 0 ? finished.carried + finished.keys : finished.keys
-			return perform(action, keys: keys, boundary: finished.boundary, boundaryInDocument: true)
+			return perform(
+				action, keys: keys, boundary: finished.boundary,
+				boundaryGlyph: finished.boundaryGlyph, boundaryInDocument: true
+			)
 		case .selection:
 			reset()
 			return true
@@ -319,7 +336,8 @@ final class EventTapController {
 	private func routeKeyDown(_ event: CGEvent, policy: TypingPolicy) -> Bool {
 		let time = now()
 		defer { lastKeyDownAt = time }
-		if word.isEmpty, !undecided.isEmpty, let lastKeyDownAt, time - lastKeyDownAt > Self.runPause {
+		if inspectCaret == nil, word.isEmpty, !undecided.isEmpty,
+		   let lastKeyDownAt, time - lastKeyDownAt > Self.runPause {
 			// Between words nothing else is pending: the next key would end the finished
 			// word's convert window anyway, so a full reset only drops the undecided run.
 			reset()
@@ -334,7 +352,7 @@ final class EventTapController {
 		let shifted = flags.contains(.maskShift) != flags.contains(.maskAlphaShift)
 		let key = CapturedKey(keyCode: keyCode, flags: flags.intersection([.maskShift, .maskAlphaShift]))
 
-		switch role(of: keyCode, shifted: shifted) {
+		switch role(of: keyCode, shifted: shifted, layout: layout) {
 		case .word(let shifted):
 			if let wordLayout, wordLayout != layout {
 				word.removeAll()
@@ -361,54 +379,90 @@ final class EventTapController {
 			reset()
 			return true
 
-		case .boundary:
-			let typed = word
-			let learning = learningWord(for: typed, layout: layout)
-			word.removeAll()
-			wordLayout = nil
-			finished = typed.isEmpty ? nil : FinishedWord(keys: typed, boundary: key, learning: learning)
-			let outcome = core.handle(.boundary(layout: layout, automatic: policy == .automatic, isSpace: keyCode == 49))
-			guard let action = outcome.action else {
-				if let learning, learning.diagnostics.verdict == "known_current" {
-					onLearningEvent?(LearningEvent(
-						kind: .leftAlone, word: learning, layoutBefore: layout, layoutAfter: layout
-					))
-				}
-				if let finished { undecided.append(finished) }
-				keepUndecided(outcome.undecidedWords)
-				if keyCode == 48 { reset() }
-				return true
-			}
-			guard action.riderCount <= undecided.count else {
-				reset()
-				return true
-			}
-			let riders = undecided.suffix(action.riderCount)
-			let carried = riders.flatMap { $0.keys + [$0.boundary] }
-			undecided.removeAll()
-			finished = FinishedWord(keys: typed, boundary: key, carried: carried, learning: learning)
-			guard perform(action, keys: carried + typed, boundary: key, boundaryInDocument: false) else {
-				return true
-			}
-			if let learning {
-				let rewriteID = UUID()
-				finished?.automaticRewriteID = rewriteID
-				onLearningEvent?(LearningEvent(
-					kind: .autoConverted, word: learning, layoutBefore: layout, layoutAfter: action.switchTo,
-					rewriteId: rewriteID, wordsUntilSwitch: 1
-				))
-				for (index, rider) in riders.enumerated() {
-					guard let earlier = rider.learning, earlier.appBundleId == learning.appBundleId else { continue }
-					onLearningEvent?(LearningEvent(
-						kind: .convertedLate, word: earlier, layoutBefore: layout, layoutAfter: action.switchTo,
-						rewriteId: rewriteID, wordsUntilSwitch: action.riderCount - index + 1
-					))
-				}
-			}
-			suppressedKeyUps.insert(keyCode)
-			if keyCode == 48 { reset() }
-			return false
+		case .boundary(let glyph):
+			return handleBoundary(key, glyph: glyph, layout: layout, policy: policy)
 		}
+	}
+
+	private func handleBoundary(_ key: CapturedKey, glyph: Character?, layout: SupportedLayout, policy: TypingPolicy) -> Bool {
+		if word.count == 1, let first = word.first,
+		   let firstGlyph = translator.character(keyCode: first.keyCode, shifted: first.shifted, layout: layout),
+		   ".!?".contains(firstGlyph) {
+			// A period at the start of a word can stand for ю. The next separator
+			// confirms that a lone period was punctuation.
+			reset()
+		}
+		let typed = word
+		let learning = learningWord(for: typed, layout: layout)
+		// Only short words can start a pending span. Verify the caret again before
+		// extending or replacing the span, including when an AX focus change was silent.
+		let needsCaret = !undecided.isEmpty || (1...3).contains(typed.count)
+		let caret = needsCaret ? inspectCaret?() : nil
+		let safeToCarry = inspectCaret == nil || !needsCaret ||
+			(caret != nil && (undecided.isEmpty || pendingCaret?.advanced(by: typed.count).matches(caret) == true))
+		if !undecided.isEmpty && !safeToCarry {
+			reset()
+			return true
+		}
+		word.removeAll()
+		wordLayout = nil
+		undoCaret = nil
+		finished = typed.isEmpty ? nil : FinishedWord(keys: typed, boundary: key, boundaryGlyph: glyph, learning: learning)
+		let outcome = core.handle(.boundary(
+			layout: layout, automatic: policy == .automatic, glyph: glyph, retroactive: safeToCarry
+		))
+		guard let action = outcome.action else {
+			if let learning, learning.diagnostics.verdict == "known_current" {
+				onLearningEvent?(LearningEvent(
+					kind: .leftAlone, word: learning, layoutBefore: layout, layoutAfter: layout
+				))
+			}
+			if let finished {
+				undecided.append(finished)
+			} else if outcome.undecidedWords > 0, let last = undecided.indices.last {
+				undecided[last].extraSeparators.append(key)
+			}
+			keepUndecided(outcome.undecidedWords)
+			pendingCaret = undecided.isEmpty ? nil : caret?.advanced(by: 1)
+			if key.keyCode == 48 { reset() }
+			return true
+		}
+		guard action.riderCount <= undecided.count else {
+			reset()
+			return true
+		}
+		let riders = undecided.suffix(action.riderCount)
+		let carried = riders.flatMap { $0.keys + [$0.boundary] + $0.extraSeparators }
+		undecided.removeAll()
+		pendingCaret = nil
+		let originalGlyph = glyph == "\n" ? glyph : translator.character(
+			keyCode: key.keyCode, shifted: key.shifted, layout: layout
+		)
+		finished = FinishedWord(
+			keys: typed, boundary: key, boundaryGlyph: originalGlyph, carried: carried, learning: learning
+		)
+		guard perform(action, keys: carried + typed, boundary: key, boundaryGlyph: glyph, boundaryInDocument: false) else {
+			return true
+		}
+		undoCaret = carried.isEmpty ? nil : caret?.advanced(by: 1)
+		if let learning {
+			let rewriteID = UUID()
+			finished?.automaticRewriteID = rewriteID
+			onLearningEvent?(LearningEvent(
+				kind: .autoConverted, word: learning, layoutBefore: layout, layoutAfter: action.switchTo,
+				rewriteId: rewriteID, wordsUntilSwitch: 1
+			))
+			for (index, rider) in riders.enumerated() {
+				guard let earlier = rider.learning, earlier.appBundleId == learning.appBundleId else { continue }
+				onLearningEvent?(LearningEvent(
+					kind: .retro, word: earlier, layoutBefore: layout, layoutAfter: action.switchTo,
+					rewriteId: rewriteID, wordsUntilSwitch: action.riderCount - index + 1, spanLength: action.deleteCount
+				))
+			}
+		}
+		suppressedKeyUps.insert(key.keyCode)
+		if key.keyCode == 48 { reset() }
+		return false
 	}
 
 	private func learningWord(for keys: [CapturedKey], layout: SupportedLayout) -> LearningWord? {
@@ -417,7 +471,7 @@ final class EventTapController {
 			  let diagnostics = core.diagnostics(for: layout) else { return nil }
 		let strokes = keys.map { key in
 			PhysicalKeyStroke(
-				keyCode: key.keyCode, shifted: key.flags.contains(.maskShift) != key.flags.contains(.maskAlphaShift),
+				keyCode: key.keyCode, shifted: key.shifted,
 				layout: layout
 			)
 		}
@@ -437,41 +491,80 @@ final class EventTapController {
 			return
 		}
 		undecided.removeFirst(undecided.count - count)
+		if count == 0 { pendingCaret = nil }
 	}
 
-	private func role(of keyCode: CGKeyCode, shifted: Bool) -> KeyRole {
+	private func role(of keyCode: CGKeyCode, shifted: Bool, layout: SupportedLayout) -> KeyRole {
 		switch keyCode {
-		case 49, 36, 76, 48: return .boundary
+		case 49: return .boundary(" ")
+		case 36, 76: return .boundary("\n")
+		case 48: return .boundary(nil)
 		case 51: return .edit
 		default: break
 		}
 		guard RustDecisionCore.physicalKeys[UInt16(keyCode)] != nil else { return .staleBuffer }
-		if translator.isWordKey(UInt16(keyCode), shifted: shifted) { return .word(shifted: shifted) }
+		let wordKey = translator.isWordKey(UInt16(keyCode), shifted: shifted)
+		if let glyph = translator.character(keyCode: UInt16(keyCode), shifted: shifted, layout: layout),
+		   ".!?,;:".contains(glyph) {
+			let stroke = PhysicalKeyStroke(keyCode: keyCode, shifted: shifted, layout: layout)
+			if !wordKey || (!word.isEmpty && core.punctuationIsSeparator(stroke)) {
+				return .boundary(glyph)
+			}
+		}
+		if wordKey {
+			if !word.isEmpty,
+			   let glyph = translator.character(keyCode: UInt16(keyCode), shifted: shifted, layout: layout.other),
+			   ".!?".contains(glyph),
+			   core.punctuationIsSeparator(PhysicalKeyStroke(keyCode: keyCode, shifted: shifted, layout: layout)) {
+				return .boundary(glyph)
+			}
+			return .word(shifted: shifted)
+		}
 		if !shifted && Self.digitKeys.contains(keyCode) { return .staleBuffer }
-		return .boundary
+		return .boundary(nil)
 	}
 
-	/// Switch the input source, delete the old text, replay the same physical keys, then send
-	/// the boundary key again.
+	private func replayKey(_ key: CapturedKey, as character: Character, layout: SupportedLayout) -> CapturedKey? {
+		if (key.keyCode == 49 && character == " ")
+			|| translator.character(keyCode: key.keyCode, shifted: key.shifted, layout: layout) == character {
+			return key
+		}
+		guard let stroke = translator.stroke(for: character, layout: layout) else { return nil }
+		return CapturedKey(keyCode: stroke.keyCode, flags: stroke.shifted ? .maskShift : [])
+	}
+
+	/// Build the complete replay before deleting anything. Literal punctuation may need
+	/// a different physical key after the layout switches.
 	@discardableResult
-	private func perform(_ action: RewriteAction, keys: [CapturedKey], boundary: CapturedKey?, boundaryInDocument: Bool) -> Bool {
+	private func perform(
+		_ action: RewriteAction, keys: [CapturedKey], boundary: CapturedKey?,
+		boundaryGlyph: Character? = nil, boundaryInDocument: Bool
+	) -> Bool {
 		let characters = Array(action.insertText)
 		guard characters.count == keys.count, characters.count == action.deleteCount else {
 			reset()
 			return false
 		}
-		guard inputSource.select(action.switchTo), inputSource.currentLayout() == action.switchTo else {
+		let replay = zip(keys, characters).compactMap { key, character in
+			replayKey(key, as: character, layout: action.switchTo)
+		}
+		var replayBoundary = boundary
+		if let boundary, let boundaryGlyph, boundaryGlyph != "\n" {
+			replayBoundary = replayKey(boundary, as: boundaryGlyph, layout: action.switchTo)
+		}
+		guard replay.count == keys.count, boundary == nil || replayBoundary != nil,
+			  inputSource.select(action.switchTo), inputSource.currentLayout() == action.switchTo else {
 			reset()
 			return false
 		}
 		for _ in 0..<(action.deleteCount + (boundaryInDocument ? 1 : 0)) {
 			postKey(CapturedKey(keyCode: 51, flags: []))
 		}
-		for key in keys {
+		for key in replay {
 			postKey(key)
 		}
-		if let boundary {
-			postKey(boundary)
+		if let replayBoundary {
+			postKey(replayBoundary)
 		}
 		onRewrite?(action)
 		return true

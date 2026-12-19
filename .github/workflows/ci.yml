@@ -25,6 +25,7 @@ jobs:
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo run --release -p engine --bin eval
+      - run: cargo run --release -p engine --bin sentence_replay
 
   mac:
     runs-on: macos-15

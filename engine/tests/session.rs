@@ -1,5 +1,6 @@
 use engine::{
-    Action, DecisionContext, LayoutId, RiderPolicy, Session, SessionEvent, SessionPhase, Span,
+    Action, DecisionContext, LayoutId, RiderPolicy, Separator, Session, SessionEvent, SessionPhase,
+    Span,
 };
 
 const US: LayoutId = LayoutId::Us;
@@ -303,6 +304,139 @@ fn rider_policy_decides_whether_a_non_word_rides() {
             "{policy:?}"
         );
     }
+}
+
+#[test]
+fn sentence_retro_preserves_separators_and_undoes_in_one_step() {
+    let mut session = Session::default();
+    type_word(&mut session, US, UA, "ні");
+    assert_eq!(
+        sentence_boundary(&mut session, US, Separator::Punctuation(',')),
+        None
+    );
+    assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+    type_word(&mut session, US, UA, "ще");
+    assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+    assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+    assert_eq!(session.undecided_words(), 2);
+    type_word(&mut session, US, UA, "зачекай");
+    let action = sentence_boundary(&mut session, US, Separator::SentenceEnd).unwrap();
+    assert_eq!(riders(&action), (2, "ні, ще  ".len()));
+    assert_eq!(
+        rewrite(Some(action)),
+        Some((
+            Span::WordAndBoundary,
+            15,
+            "ні, ще  зачекай".into(),
+            UA,
+            false
+        ))
+    );
+    let undo = session.handle(SessionEvent::Undo).unwrap();
+    assert_eq!(riders(&undo), (2, "ys, ot  ".len()));
+    let original = US
+        .layout()
+        .render(&UA.layout().keystrokes_for("зачекай").unwrap());
+    assert_eq!(
+        rewrite(Some(undo)),
+        Some((
+            Span::WordAndBoundary,
+            15,
+            format!("ys, ot  {original}"),
+            US,
+            false
+        ))
+    );
+}
+
+#[test]
+fn sentence_closes_on_uncertainty_or_unsafe_caret() {
+    for stop in [
+        SessionEvent::Reset,
+        SessionEvent::Edit,
+        SessionEvent::Separator {
+            current_layout: US,
+            context: DecisionContext::default(),
+            separator: Separator::SentenceEnd,
+            retroactive: true,
+        },
+    ] {
+        let mut session = Session::default();
+        type_word(&mut session, US, UA, "ні");
+        assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+        assert_eq!(session.undecided_words(), 1);
+        assert_eq!(session.handle(stop), None);
+        assert_eq!(session.undecided_words(), 0);
+    }
+    let mut session = Session::default();
+    type_word(&mut session, US, UA, "ні");
+    sentence_boundary(&mut session, US, Separator::Space);
+    type_word(&mut session, US, UA, "привіт");
+    let action = session
+        .handle(SessionEvent::Separator {
+            current_layout: US,
+            context: DecisionContext::default(),
+            separator: Separator::SentenceEnd,
+            retroactive: false,
+        })
+        .unwrap();
+    assert_eq!(riders(&action).0, 0);
+}
+
+#[test]
+fn sentence_prior_resolves_toward_established_language() {
+    let mut session = Session::default();
+    type_word(&mut session, UA, UA, "сьогодні");
+    assert_eq!(sentence_boundary(&mut session, UA, Separator::Space), None);
+    type_word(&mut session, US, UA, "ні");
+    assert_eq!(
+        rewrite(sentence_boundary(&mut session, US, Separator::SentenceEnd)),
+        Some((Span::WordAndBoundary, 2, "ні".into(), UA, false))
+    );
+    type_word(&mut session, US, UA, "ні");
+    assert_eq!(
+        sentence_boundary(&mut session, US, Separator::SentenceEnd),
+        None
+    );
+
+    type_word(&mut session, US, US, "hello");
+    sentence_boundary(&mut session, US, Separator::Space);
+    type_word(&mut session, US, US, "ys");
+    sentence_boundary(&mut session, US, Separator::Punctuation(','));
+    type_word(&mut session, US, UA, "привіт");
+    let action = sentence_boundary(&mut session, US, Separator::SentenceEnd).unwrap();
+    assert_eq!(riders(&action).0, 0);
+}
+
+#[test]
+fn sentence_retro_limits_words_and_characters() {
+    for extra_spaces in [0, 30] {
+        let mut session = Session::default();
+        for _ in 0..6 {
+            type_word(&mut session, US, UA, "ні");
+            assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+        }
+        for _ in 0..extra_spaces {
+            assert_eq!(sentence_boundary(&mut session, US, Separator::Space), None);
+        }
+        type_word(&mut session, US, UA, "привіт");
+        let action = sentence_boundary(&mut session, US, Separator::SentenceEnd).unwrap();
+        assert_eq!(riders(&action).0, if extra_spaces == 0 { 4 } else { 1 });
+        assert!(rewrite(Some(action)).unwrap().1 <= 40);
+    }
+}
+
+fn sentence_boundary(
+    session: &mut Session,
+    current_layout: LayoutId,
+    separator: Separator,
+) -> Option<Action> {
+    session.handle(SessionEvent::Separator {
+        current_layout,
+        context: DecisionContext::default(),
+        separator,
+        retroactive: true,
+    })
 }
 
 fn type_phrase(

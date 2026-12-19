@@ -32,6 +32,7 @@ struct LearningEvent: Encodable {
 		case falsePositive = "false_positive"
 		case miss
 		case convertedLate = "converted_late"
+		case retro
 		case leftAlone = "left_alone"
 	}
 
@@ -42,6 +43,7 @@ struct LearningEvent: Encodable {
 	let layoutAfter: SupportedLayout
 	var rewriteId: UUID?
 	var wordsUntilSwitch: Int?
+	var spanLength: Int?
 }
 
 /// The event tap enqueues individual decisions. The file queue owns rotation and clearing.

@@ -9,4 +9,4 @@ pub use detect::{
     KeepReason, TokenClass, Verdict,
 };
 pub use layout::{KeyStroke, Layout, LayoutId, PhysicalKey};
-pub use session::{Action, RiderPolicy, Session, SessionEvent, SessionPhase, Span};
+pub use session::{Action, RiderPolicy, Separator, Session, SessionEvent, SessionPhase, Span};

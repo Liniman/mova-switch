@@ -24,10 +24,12 @@ To remove the app, run `curl -fsSL https://raw.githubusercontent.com/Liniman/mov
 
 ## Use
 
-- **Type.** A word in the wrong layout is fixed when you end it with Space, Return, or punctuation.
-- **Tap Right Option** to undo the fix. The same tap converts the word you just typed or the text you selected.
+- **Type.** Clear mistakes are fixed at the next word boundary. If a short word is ambiguous, a later word in the same sentence can fix it too, including any punctuation and spaces between the words.
+- **Tap Right Option** to undo the whole fix while the caret is still there. The same tap converts the word you just typed or the text you selected.
 - **Undo a word twice** and MovaSwitch never converts that word again.
 - **Click `МА` in the menu bar** to pause MovaSwitch or set it per app.
+
+Retroactive fixes cover up to five words and 40 characters. The window closes at a sentence ending, a focus or caret change, a selection, or a paste. If the app cannot verify the caret, it leaves the earlier words alone. An ambiguous sentence can stay as typed.
 
 ## Languages
 
@@ -37,7 +39,7 @@ Ukrainian ↔ English, on the Apple **Ukrainian – PC** and **U.S.** layouts. N
 
 - MovaSwitch makes no network connections. By default, the never-convert list is the only typed text it saves.
 - Switching pauses while macOS Secure Input is on. The Learning Log also skips password controls reported by Accessibility, unrecognized controls, and apps that default to manual-only mode.
-- **Learning Log** is off by default. You can turn it on in the menu to save individual decision words, both layout decodings, scores, the app’s bundle ID, and timestamps. It records automatic conversions, Right Option feedback, late repairs, and kept words the dictionary recognizes. It can contain words from your messages and documents.
+- **Learning Log** is off by default. You can turn it on in the menu to save individual decision words, both layout decodings, scores, the app’s bundle ID, and timestamps. It records automatic conversions, Right Option feedback, retroactive repairs with their span lengths, and kept words the dictionary recognizes. It can contain words from your messages and documents.
 - With logging enabled, the app keeps up to two 1 MiB JSONL files under `~/Library/Application Support/MovaSwitch/`. **Clear Learning Log** deletes both.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
@@ -50,7 +52,7 @@ The report shows counts and examples by class. Classifications below 0.65 confid
 
 ## Accuracy
 
-On held-out words, MovaSwitch wrongly rewrites 0.03% of correct words and catches 98% of wrong-layout words of four letters or more. To reproduce the numbers, run `cargo run --release -p engine --bin eval`. Run `cargo run --release -p engine --bin replay` for first-word fixes and time to switch during short chat and mixed-language typing.
+On held-out words, MovaSwitch wrongly rewrites 0.03% of correct words and catches 98% of wrong-layout words of four letters or more. To reproduce the numbers, run `cargo run --release -p engine --bin eval`. Run `cargo run --release -p engine --bin replay` for first-word fixes and time to switch. Run `cargo run --release -p engine --bin sentence_replay` for ambiguous openings and false conversions.
 
 ## Plans
 

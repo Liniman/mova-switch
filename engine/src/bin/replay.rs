@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use engine::{Action, DecisionContext, Detector, LayoutId, Session, SessionEvent, TokenClass};
+use engine::{
+    Action, DecisionContext, Detector, LayoutId, Separator, Session, SessionEvent, TokenClass,
+};
 
 const CORPUS: &str = include_str!("../../../data/eval/replay.tsv");
 const ROUNDS: u32 = 20;
@@ -141,13 +143,14 @@ fn replay(
                 .is_none());
         }
         let boundary = Instant::now();
-        let action = session.handle(SessionEvent::Boundary {
+        let action = session.handle(SessionEvent::Separator {
             current_layout: active,
             context: DecisionContext {
                 token_class: word.class,
                 ..DecisionContext::default()
             },
-            is_space: true,
+            separator: Separator::Space,
+            retroactive: true,
         });
         let end = Instant::now();
         timing.keys += strokes.len() + 1;

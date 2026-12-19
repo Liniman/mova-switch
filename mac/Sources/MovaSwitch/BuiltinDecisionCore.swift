@@ -60,7 +60,7 @@ final class BuiltinDecisionCore: DecisionCore {
 			state = .blocked
 			return nil
 
-		case .boundary(let layout, let automatic, _):
+		case .boundary(let layout, let automatic, _, _):
 			guard case .typing(let word) = state, word.layout == layout else {
 				state = .idle
 				return nil

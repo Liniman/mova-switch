@@ -29,9 +29,8 @@ enum DecisionInput: Equatable {
 	case key(PhysicalKeyStroke)
 	/// Backspace inside the current word. The word is no longer converted automatically.
 	case edit
-	/// A word boundary typed under `layout`. `automatic` is false in manual-only apps.
-	/// `isSpace` is true only for a plain Space, the one boundary that joins short words.
-	case boundary(layout: SupportedLayout, automatic: Bool, isSpace: Bool)
+	/// `glyph` is the literal separator. Return is represented by a newline.
+	case boundary(layout: SupportedLayout, automatic: Bool, glyph: Character?, retroactive: Bool)
 	case undo
 	case convert
 	case reset
@@ -58,9 +57,9 @@ protocol SelectionConverting: AnyObject {
 struct RewriteAction: Equatable {
 	let span: RewriteSpan
 	let deleteCount: Int
-	/// One character per replayed key, including the Space after each carried word.
+	/// One character per replayed key, including literal separators.
 	let insertText: String
-	/// Short words before the word that this rewrite carries, each followed by its Space.
+	/// Short words before the word that this rewrite carries, each followed by its separators.
 	var riderCount = 0
 	let switchTo: SupportedLayout
 }
@@ -78,10 +77,12 @@ protocol DecisionCore: AnyObject {
 	func handle(_ input: DecisionInput) -> DecisionOutcome
 	func clearExceptions()
 	func diagnostics(for layout: SupportedLayout) -> DecisionDiagnostics?
+	func punctuationIsSeparator(_ stroke: PhysicalKeyStroke) -> Bool
 }
 
 extension DecisionCore {
 	func diagnostics(for layout: SupportedLayout) -> DecisionDiagnostics? { nil }
+	func punctuationIsSeparator(_ stroke: PhysicalKeyStroke) -> Bool { false }
 }
 
 protocol LayoutTranslating: AnyObject {

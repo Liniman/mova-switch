@@ -3,6 +3,13 @@ import ApplicationServices
 import Carbon
 import CoreGraphics
 
+private func movaFocusChanged(
+	observer _: AXObserver, element _: AXUIElement, notification _: CFString, context: UnsafeMutableRawPointer?
+) {
+	guard let context else { return }
+	Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue().focusedControlChanged()
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 	private let preferences = PreferenceStore()
 	private let learningLog = LearningLog()
@@ -13,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 	private var startupError: String?
 	private var frontmostBundleID: String?
 	private var frontmostName: String?
+	private var focusObserver: AXObserver?
 	private var watchdog: Timer?
 	private var guidedThisUnlock = false
 	private var screenLocked = AppDelegate.isScreenLocked
@@ -31,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 	func applicationWillTerminate(_ notification: Notification) {
 		watchdog?.invalidate()
+		stopObservingFocus()
 		controller?.stop()
 		learningLog.flush()
 	}
@@ -57,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 				NSSound(named: "Tink")?.play()
 			}
 			if rust != nil {
+				controller.inspectCaret = { [weak self] in self?.retroactiveCaret }
 				controller.learningBundleID = { [weak self] in self?.learningBundleID }
 				controller.onLearningEvent = { [weak self] event in self?.learningLog.record(event) }
 			}
@@ -84,8 +94,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 			updateStatusItem()
 			return
 		}
-		if !controller.isRunning {
-			controller.start()
+		if !controller.isRunning, controller.start(), focusObserver == nil,
+		   let app = NSWorkspace.shared.frontmostApplication {
+			observeFocus(in: app)
 		}
 		PermissionMarker.update(granted: controller.isRunning)
 		if !controller.isRunning && !guidedThisUnlock && !Self.isScreenLocked {
@@ -108,6 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 		case .manualOnly: return .manualOnly
 		case .off: return .inert
 		}
+	}
+
+	private var retroactiveCaret: TextCursor? {
+		guard typingPolicy == .automatic, let app = NSWorkspace.shared.frontmostApplication,
+			  app.bundleIdentifier == frontmostBundleID,
+			  let caret = AXSelectionConverter.caret(in: app.processIdentifier),
+			  !IsSecureEventInputEnabled() else { return nil }
+		return caret
 	}
 
 	private var learningBundleID: String? {
@@ -218,11 +237,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 		return session["CGSSessionScreenIsLocked"] as? Bool ?? false
 	}
 
+	fileprivate func focusedControlChanged() {
+		controller?.reset()
+	}
+
+	private func observeFocus(in app: NSRunningApplication) {
+		guard core is RustDecisionCore else { return }
+		var observer: AXObserver?
+		let pid = app.processIdentifier
+		guard AXObserverCreate(pid, movaFocusChanged, &observer) == .success, let observer,
+			  AXObserverAddNotification(
+				observer, AXUIElementCreateApplication(pid), kAXFocusedUIElementChangedNotification as CFString,
+				Unmanaged.passUnretained(self).toOpaque()
+			  ) == .success else { return }
+		CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+		focusObserver = observer
+	}
+
+	private func stopObservingFocus() {
+		guard let focusObserver else { return }
+		CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(focusObserver), .commonModes)
+		self.focusObserver = nil
+	}
+
 	@objc private func frontmostApplicationChanged() {
 		let app = NSWorkspace.shared.frontmostApplication
 		frontmostBundleID = app?.bundleIdentifier
 		frontmostName = app?.localizedName
+		stopObservingFocus()
 		controller?.reset()
+		if let app, hasPermission { observeFocus(in: app) }
 		updateStatusItem()
 	}
 

@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 LOG_DIR = pathlib.Path.home() / "Library/Application Support/MovaSwitch"
-FAILURES = {"false_positive", "miss", "converted_late"}
+FAILURES = {"false_positive", "miss", "converted_late", "retro"}
 CLASSES = {
     "short-word": "An ordinary word of one to four letters, with a clear intended layout.",
     "name": "A proper name, place, brand, or uncommon surname.",
@@ -52,7 +52,7 @@ def read_failures(paths):
     return [
         event
         for event in failures
-        if event["kind"] != "converted_late" or event.get("rewrite_id") not in reverted
+        if event["kind"] not in {"converted_late", "retro"} or event.get("rewrite_id") not in reverted
     ], skipped
 
 

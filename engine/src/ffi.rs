@@ -2,7 +2,7 @@ use std::{ptr, slice, str};
 
 use crate::{
     model::WordScore, Action, DecisionContext, KeepReason, KeyStroke, LayoutId, PhysicalKey,
-    Session, SessionEvent, TokenClass, Verdict,
+    Separator, Session, SessionEvent, TokenClass, Verdict,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -219,6 +219,71 @@ pub unsafe extern "C" fn mova_engine_boundary(
             })
         })
     }
+}
+
+/// Accepts a literal separator, or zero for a boundary that closes the window.
+///
+/// # Safety
+/// `engine` must be null or a live handle from `mova_engine_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mova_engine_sentence_boundary(
+    engine: *mut MovaEngine,
+    current_layout: u8,
+    token_class: u8,
+    glyph: u32,
+    retroactive: u8,
+) -> MovaAction {
+    let (Some(current_layout), Some(token_class), Some(glyph)) = (
+        layout_from_u8(current_layout),
+        token_class_from_u8(token_class),
+        char::from_u32(glyph),
+    ) else {
+        return MovaAction::error();
+    };
+    let separator = match glyph {
+        ' ' => Separator::Space,
+        '.' | '!' | '?' | '\n' => Separator::SentenceEnd,
+        ',' | ':' | ';' => Separator::Punctuation(glyph),
+        _ => Separator::Other,
+    };
+    unsafe {
+        with_engine(engine, |engine| {
+            engine.apply(SessionEvent::Separator {
+                current_layout,
+                context: DecisionContext {
+                    token_class,
+                    ..DecisionContext::default()
+                },
+                separator,
+                retroactive: retroactive != 0,
+            })
+        })
+    }
+}
+
+/// Resolves a key that is punctuation in the active layout and a letter in the other.
+///
+/// # Safety
+/// `engine` must be null or a live handle with no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn mova_engine_punctuation_is_separator(
+    engine: *const MovaEngine,
+    current_layout: u8,
+    key: u8,
+    shift: u8,
+) -> u8 {
+    let (Some(engine), Some(layout), Some(key)) = (
+        unsafe { engine.as_ref() },
+        layout_from_u8(current_layout),
+        PhysicalKey::ALL.get(usize::from(key)).copied(),
+    ) else {
+        return 0;
+    };
+    u8::from(
+        engine
+            .session
+            .punctuation_is_separator(layout, KeyStroke::new(key, shift != 0)),
+    )
 }
 
 /// Score the buffered current or finished word without mutating the session.
