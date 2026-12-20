@@ -204,7 +204,7 @@ impl Controller {
                 self.first_word.backspace(time);
                 if self.word_len > 0 {
                     self.word_len -= 1;
-                    self.session.handle(SessionEvent::Edit);
+                    self.session.handle(SessionEvent::Backspace);
                 } else {
                     self.first_word.run_broken();
                     self.reset();
@@ -752,8 +752,20 @@ mod tests {
         typist.type_text(UA, "приві");
         typist.field.text.pop();
         typist.tap(KEY_BACKSPACE);
-        typist.type_text(UA, "віт ");
-        assert!(typist.field.rewrites.is_empty(), "an edited word stays");
+        typist.type_text(UA, "іт ");
+        assert_eq!(
+            typist.field.text, "привіт ",
+            "a typo erased at the end still converts"
+        );
+
+        let mut typist = Typist::new(US);
+        typist.type_text(UA, "приві");
+        typist.tap(105); // Left arrow
+        typist.type_text(UA, "т ");
+        assert!(
+            typist.field.rewrites.is_empty(),
+            "a word edited mid-way stays"
+        );
     }
 
     #[test]

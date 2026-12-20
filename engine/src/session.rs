@@ -79,8 +79,12 @@ pub enum SessionEvent {
         stroke: KeyStroke,
         current_layout: LayoutId,
     },
-    /// The user edited inside the current word (Backspace, Delete, arrows).
+    /// The user edited inside the current word (Delete, arrows, a Backspace the shell
+    /// cannot place).
     Edit,
+    /// The user erased the last character of the word being typed, with the caret at its
+    /// end. The word keeps its other keys and can still be converted.
+    Backspace,
     Boundary {
         current_layout: LayoutId,
         context: DecisionContext,
@@ -220,6 +224,17 @@ impl Session {
                 self.state = State::Blocked;
                 None
             }
+            SessionEvent::Backspace => match &mut self.state {
+                State::Typing(word) if word.strokes.len() > 1 => {
+                    word.strokes.pop();
+                    None
+                }
+                State::Typing(_) => {
+                    self.state = State::Idle;
+                    None
+                }
+                _ => self.handle(SessionEvent::Edit),
+            },
             SessionEvent::Boundary {
                 current_layout,
                 context,

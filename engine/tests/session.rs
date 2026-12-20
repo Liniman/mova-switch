@@ -68,6 +68,27 @@ fn editing_inside_a_word_blocks_its_conversion() {
 }
 
 #[test]
+fn a_backspace_at_the_end_of_a_word_keeps_it_convertible() {
+    let mut session = Session::default();
+    type_word(&mut session, UA, US, "wrui");
+    session.handle(SessionEvent::Backspace);
+    session.handle(SessionEvent::Backspace);
+    type_word(&mut session, UA, US, "ite");
+    assert_eq!(
+        rewrite(boundary(&mut session, UA)),
+        Some((Span::WordAndBoundary, 5, "write".into(), US, false))
+    );
+
+    type_word(&mut session, UA, US, "x");
+    session.handle(SessionEvent::Backspace);
+    type_word(&mut session, UA, US, "write");
+    assert!(
+        boundary(&mut session, UA).is_some(),
+        "an erased word starts over"
+    );
+}
+
+#[test]
 fn manual_convert_rewrites_the_current_word_then_blocks_the_rest() {
     let mut session = Session::default();
     type_word(&mut session, US, US, "hello");
