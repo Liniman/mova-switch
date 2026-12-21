@@ -198,6 +198,17 @@ impl Controller {
             self.keyboard = keyboard.to_owned();
         }
 
+        if value == 2 {
+            // Apps repeat a held key at their own rate, so the text length is unknown now.
+            self.first_word.caret_moved();
+            self.reset();
+            if code != KEY_SPACE {
+                // What is typed next may join the rest of this word.
+                self.session.handle(SessionEvent::Edit);
+            }
+            return;
+        }
+
         match code {
             KEY_SPACE => self.boundary(' ', Separator::Space, policy, system),
             KEY_BACKSPACE => {
@@ -766,6 +777,25 @@ mod tests {
             typist.field.rewrites.is_empty(),
             "a word edited mid-way stays"
         );
+    }
+
+    #[test]
+    fn a_held_key_leaves_the_word_alone() {
+        let mut typist = Typist::new(US);
+        typist.type_text(UA, "привітт");
+        typist.press(KEY_BACKSPACE, 1);
+        typist.press(KEY_BACKSPACE, 2);
+        typist.press(KEY_BACKSPACE, 2);
+        typist.press(KEY_BACKSPACE, 0);
+        // The app repeated three times where the kernel repeated twice.
+        for _ in 0..4 {
+            typist.field.text.pop();
+        }
+        typist.type_text(UA, "віт ");
+        assert!(typist.field.rewrites.is_empty());
+        typist.type_text(UA, "привіт ");
+        assert_eq!(typist.field.rewrites.len(), 1);
+        assert_eq!(typist.field.rewrites[0].delete, 7);
     }
 
     #[test]

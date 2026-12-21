@@ -1,9 +1,9 @@
 //! Wires the controller to Hyprland, evdev and uinput.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     env,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::mpsc::{self, Sender},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -15,7 +15,7 @@ use crate::{
     controller::{Controller, Event, Rewrite, System, TypingPolicy, UndoKey},
     first_word::{FirstWord, Outcome},
     hyprland::{self, HyprEvent, Hyprland, VIRTUAL_KEYBOARD},
-    injection::{self, KeyTap, UinputKeyboard},
+    injection::{self, UinputKeyboard},
     input, keymap,
     state::{self, ExceptionStore, FirstWordStats, MissedWordLog},
 };
@@ -88,21 +88,9 @@ struct LinuxSystem {
     dry_run: bool,
     stats: Option<FirstWordStats>,
     missed_words: Option<MissedWordLog>,
-    inbox: Receiver<Message>,
-    /// Messages read during a fix, handled after it in order.
-    backlog: VecDeque<Message>,
-    caps_lock: bool,
 }
 
 impl LinuxSystem {
-    fn next_message(&mut self) -> Option<Message> {
-        self.backlog.pop_front().or_else(|| self.inbox.recv().ok())
-    }
-
-    fn drain(&mut self) {
-        self.backlog.extend(self.inbox.try_iter());
-    }
-
     fn refresh(&mut self) -> Result<()> {
         for keyboard in self.hyprland.keyboards()? {
             let layout = keyboard
@@ -121,53 +109,6 @@ impl LinuxSystem {
             &self.fallback
         }
     }
-}
-
-/// Retyping rounds after a fix before the daemon leaves the text alone.
-const MAX_FIXUPS: usize = 3;
-
-fn plan_text(rewrite: &Rewrite, delete: usize, insert: &str) -> Result<Vec<KeyTap>, String> {
-    injection::plan_rewrite(&Rewrite {
-        delete,
-        insert: insert.to_owned(),
-        ..rewrite.clone()
-    })
-    .map_err(|error| format!("plan rewrite: {error:#}"))
-}
-
-/// The text the user typed in `messages`, as `layout` shows it. `None` when a message can
-/// move the caret or edit the text, so retyping could not restore it.
-fn typed_during_fix(
-    messages: &VecDeque<Message>,
-    keyboard: &str,
-    layout: LayoutId,
-    caps_lock: bool,
-) -> Option<String> {
-    let mut text = String::new();
-    let mut shift = false;
-    for message in messages {
-        match message {
-            Message::Hypr(HyprEvent::Layout { .. }) => {}
-            Message::Key {
-                code,
-                value,
-                keyboard: from,
-                ..
-            } if from == keyboard => match (*code, *value) {
-                (keymap::KEY_LEFTSHIFT | keymap::KEY_RIGHTSHIFT, value) => shift = value != 0,
-                (_, 0) => {}
-                (keymap::KEY_SPACE, 1) => text.push(' '),
-                (code, 1) => {
-                    let key = keymap::physical_key(code)?;
-                    let stroke = keymap::stroke(key, shift, caps_lock, layout);
-                    text.push(layout.layout().render_key(stroke));
-                }
-                _ => return None,
-            },
-            _ => return None,
-        }
-    }
-    Some(text)
 }
 
 impl System for LinuxSystem {
@@ -209,48 +150,13 @@ impl System for LinuxSystem {
             ));
             return Ok(());
         }
-        // Keys typed after the boundary already reached the app. Erase and retype them too.
-        self.drain();
-        let early = typed_during_fix(&self.backlog, keyboard, rewrite.switch_to, self.caps_lock)
-            .ok_or("a key other than a letter or space was typed during the fix")?;
-        let mut text = rewrite.insert.clone() + &early;
-        let plan = if early.is_empty() {
-            plan
-        } else {
-            plan_text(rewrite, rewrite.delete + early.chars().count(), &text)?
-        };
         self.hyprland
             .switch_to(rewrite.switch_to, &source)
             .map_err(|error| format!("switch layout for rewrite: {error:#}"))?;
         self.layouts.insert(source, Some(rewrite.switch_to));
         self.keyboard
             .inject(&plan)
-            .map_err(|error| format!("{error:#}"))?;
-
-        // Keys typed while the fix was typing landed somewhere inside it. Each added one
-        // character, so erasing the fix plus that many characters always reaches its start.
-        let mut counted = early.chars().count();
-        for _ in 0..MAX_FIXUPS {
-            self.drain();
-            let Some(typed) =
-                typed_during_fix(&self.backlog, keyboard, rewrite.switch_to, self.caps_lock)
-            else {
-                log("a key other than a letter or space was typed during the fix; left as is");
-                return Ok(());
-            };
-            let late: String = typed.chars().skip(counted).collect();
-            if late.is_empty() {
-                return Ok(());
-            }
-            let delete = text.chars().count() + late.chars().count();
-            text.push_str(&late);
-            counted += late.chars().count();
-            self.keyboard
-                .inject(&plan_text(rewrite, delete, &text)?)
-                .map_err(|error| format!("{error:#}"))?;
-        }
-        log("keys kept arriving during the fix; left as is");
-        Ok(())
+            .map_err(|error| format!("{error:#}"))
     }
 
     fn exceptions_changed(&mut self, exceptions: &ExceptionSet) {
@@ -317,7 +223,6 @@ pub fn run() -> Result<()> {
         bail!("the virtual keyboard has no evdev event node");
     }
 
-    let (system_tx, inbox) = mpsc::channel();
     let mut system = LinuxSystem {
         hyprland: hyprland.clone(),
         layouts: HashMap::new(),
@@ -336,18 +241,15 @@ pub fn run() -> Result<()> {
         } else {
             None
         },
-        inbox,
-        backlog: VecDeque::new(),
-        caps_lock: false,
     };
     system.refresh()?;
-    let tx = system_tx;
     let mut controller = Controller::new(
         Session::with_exceptions(Detector::embedded(), exceptions),
         config.undo_key,
     )
     .with_log(log);
 
+    let (tx, rx) = mpsc::channel();
     let devices = input::spawn_input_monitors(tx.clone());
     if devices.is_empty() {
         bail!("no readable physical keyboard or pointer devices were found (is the user in the input group?)");
@@ -364,7 +266,7 @@ pub fn run() -> Result<()> {
         }
     ));
 
-    while let Some(message) = system.next_message() {
+    for message in rx {
         match message {
             Message::Key {
                 code,
@@ -381,10 +283,7 @@ pub fn run() -> Result<()> {
                 &mut system,
             ),
             Message::Pointer => controller.handle(Event::Pointer, &mut system),
-            Message::CapsLock(on) => {
-                system.caps_lock = on;
-                controller.set_caps_lock(on);
-            }
+            Message::CapsLock(on) => controller.set_caps_lock(on),
             Message::Hypr(HyprEvent::Layout { keyboard, keymap }) => {
                 if system.layouts.get(&keyboard).is_some_and(Option::is_some)
                     || keymap::layout_for_keymap(&keymap).is_none()
@@ -527,72 +426,5 @@ fn miss_share(counts: &[u64; Outcome::ALL.len()]) -> String {
         "-".into()
     } else {
         format!("{:.0}%", missed as f64 * 100.0 / judged as f64)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const KEYBOARD: &str = "keyboard";
-
-    fn key(code: u16, value: i32) -> Message {
-        Message::Key {
-            code,
-            value,
-            keyboard: KEYBOARD.into(),
-            time: Instant::now(),
-        }
-    }
-
-    fn taps(codes: &[u16]) -> VecDeque<Message> {
-        codes
-            .iter()
-            .flat_map(|&code| [key(code, 1), key(code, 0)])
-            .collect()
-    }
-
-    #[test]
-    fn keys_typed_during_a_fix_render_in_the_new_layout() {
-        // S, O, space, D: the physical keys of "so d" and "іщ в".
-        let mut messages = taps(&[31, 24, keymap::KEY_SPACE, 32]);
-        assert_eq!(
-            typed_during_fix(&messages, KEYBOARD, LayoutId::Us, false).as_deref(),
-            Some("so d")
-        );
-        assert_eq!(
-            typed_during_fix(&messages, KEYBOARD, LayoutId::UkrainianPc, false).as_deref(),
-            Some("іщ в")
-        );
-        messages.push_front(key(keymap::KEY_LEFTSHIFT, 1));
-        messages.insert(2, key(keymap::KEY_LEFTSHIFT, 0));
-        assert_eq!(
-            typed_during_fix(&messages, KEYBOARD, LayoutId::Us, false).as_deref(),
-            Some("So d")
-        );
-    }
-
-    #[test]
-    fn edits_and_other_devices_stop_the_retype() {
-        for stop in [
-            key(keymap::KEY_BACKSPACE, 1),
-            key(keymap::KEY_ENTER, 1),
-            key(keymap::KEY_LEFTCTRL, 1),
-            key(31, 2),
-            Message::Pointer,
-            Message::Key {
-                code: 31,
-                value: 1,
-                keyboard: "another".into(),
-                time: Instant::now(),
-            },
-        ] {
-            let mut messages = taps(&[31]);
-            messages.push_back(stop);
-            assert_eq!(
-                typed_during_fix(&messages, KEYBOARD, LayoutId::Us, false),
-                None
-            );
-        }
     }
 }
