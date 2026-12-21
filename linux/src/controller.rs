@@ -198,13 +198,24 @@ impl Controller {
             self.keyboard = keyboard.to_owned();
         }
 
+        if value == 2 {
+            // Apps repeat a held key at their own rate, so the text length is unknown now.
+            self.first_word.caret_moved();
+            self.reset();
+            if code != KEY_SPACE {
+                // What is typed next may join the rest of this word.
+                self.session.handle(SessionEvent::Edit);
+            }
+            return;
+        }
+
         match code {
             KEY_SPACE => self.boundary(' ', Separator::Space, policy, system),
             KEY_BACKSPACE => {
                 self.first_word.backspace(time);
                 if self.word_len > 0 {
                     self.word_len -= 1;
-                    self.session.handle(SessionEvent::Edit);
+                    self.session.handle(SessionEvent::Backspace);
                 } else {
                     self.first_word.run_broken();
                     self.reset();
@@ -752,8 +763,39 @@ mod tests {
         typist.type_text(UA, "приві");
         typist.field.text.pop();
         typist.tap(KEY_BACKSPACE);
+        typist.type_text(UA, "іт ");
+        assert_eq!(
+            typist.field.text, "привіт ",
+            "a typo erased at the end still converts"
+        );
+
+        let mut typist = Typist::new(US);
+        typist.type_text(UA, "приві");
+        typist.tap(105); // Left arrow
+        typist.type_text(UA, "т ");
+        assert!(
+            typist.field.rewrites.is_empty(),
+            "a word edited mid-way stays"
+        );
+    }
+
+    #[test]
+    fn a_held_key_leaves_the_word_alone() {
+        let mut typist = Typist::new(US);
+        typist.type_text(UA, "привітт");
+        typist.press(KEY_BACKSPACE, 1);
+        typist.press(KEY_BACKSPACE, 2);
+        typist.press(KEY_BACKSPACE, 2);
+        typist.press(KEY_BACKSPACE, 0);
+        // The app repeated three times where the kernel repeated twice.
+        for _ in 0..4 {
+            typist.field.text.pop();
+        }
         typist.type_text(UA, "віт ");
-        assert!(typist.field.rewrites.is_empty(), "an edited word stays");
+        assert!(typist.field.rewrites.is_empty());
+        typist.type_text(UA, "привіт ");
+        assert_eq!(typist.field.rewrites.len(), 1);
+        assert_eq!(typist.field.rewrites[0].delete, 7);
     }
 
     #[test]
